@@ -43,15 +43,16 @@ function clampFee(fee: number, minFee: number | null, maxFee: number | null): nu
 /**
  * Speed fee for a tier on a gross amount. NONE ⇒ 0; FLAT ⇒ flatFee;
  * PERCENTAGE ⇒ gross × pct; BOTH ⇒ flat + gross × pct. The result is clamped to
- * [minFee, maxFee] when those bounds are set, and floored at 0.
+ * [minFee, maxFee] when those bounds are set, floored at 0, and never above the
+ * gross amount.
  */
 export function computeSpeedFee(tier: SpeedTierFeeConfig, grossAmount: number): number {
   if (!Number.isFinite(grossAmount) || grossAmount <= 0) return 0;
   let raw = 0;
   switch (tier.feeMode) {
     case "NONE":
-      raw = 0;
-      break;
+      // NONE is free: a minFee left on the row never turns it into a charge.
+      return 0;
     case "FLAT":
       raw = tier.flatFee;
       break;
@@ -62,9 +63,11 @@ export function computeSpeedFee(tier: SpeedTierFeeConfig, grossAmount: number): 
       raw = tier.flatFee + grossAmount * (tier.percentageFee / 100);
       break;
     default:
-      raw = 0;
+      return 0;
   }
-  return clampFee(raw, tier.minFee, tier.maxFee);
+  // A fee never exceeds the amount it is charged on (a $100 minimum on a $50
+  // withdrawal charges $50, not $100).
+  return round2(Math.min(clampFee(raw, tier.minFee, tier.maxFee), grossAmount));
 }
 
 /**
@@ -166,16 +169,24 @@ export interface WithdrawalFeeBreakdown {
 /**
  * Withdrawal fees: a withdrawal-speed fee + optional liquidity fee (on gross) +
  * optional performance fee (on the supplied gain above high-water — already
- * "only above high-water" by construction). Net payout = gross − all fees,
- * floored at 0. The official NAV is never discounted to produce this.
+ * "only above high-water" by construction). The fees together never exceed
+ * the gross; net payout = gross − all fees. The official NAV is never discounted to produce this.
  */
 export function computeWithdrawalFees(input: WithdrawalFeeInput): WithdrawalFeeBreakdown {
   const grossAmount = round2(Math.max(0, input.grossAmount));
+  // Each fee is capped at what is left of the gross after the ones before it,
+  // so the ledger lines always sum to at most the amount withdrawn.
   const speedFee = computeSpeedFee(input.tier, grossAmount);
-  const liquidityFee = computeLiquidityFee(grossAmount, input.liquidityFeePct ?? 0);
+  const liquidityFee = round2(
+    Math.min(computeLiquidityFee(grossAmount, input.liquidityFeePct ?? 0), Math.max(0, grossAmount - speedFee)),
+  );
   const gain = Math.max(0, input.performanceGainAboveHighWater ?? 0);
-  const performanceFee =
-    gain > 0 ? computePerformanceFee(gain, 0, input.performanceFeePct ?? 0) : 0;
+  const performanceFee = round2(
+    Math.min(
+      gain > 0 ? computePerformanceFee(gain, 0, input.performanceFeePct ?? 0) : 0,
+      Math.max(0, grossAmount - speedFee - liquidityFee),
+    ),
+  );
   const totalFee = round2(speedFee + liquidityFee + performanceFee);
   const netAmount = round2(Math.max(0, grossAmount - totalFee));
   const components: FeeComponent[] = [];

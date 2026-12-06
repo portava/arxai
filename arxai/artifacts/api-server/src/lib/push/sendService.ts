@@ -10,7 +10,7 @@
 // - VAPID_PRIVATE_KEY is read from env only; never logged, never returned.
 // - Payload is intentionally minimal: title/body/type/notificationId/url. We
 //   never embed secrets, broker tokens, or trade execution instructions.
-import { db, userPushSubscriptionsTable, userNotificationPreferencesTable, alertDeliveryLogsTable } from "@workspace/db";
+import { db, userPushSubscriptionsTable, userNotificationPreferencesTable, alertDeliveryLogsTable, notificationPreferencesTable } from "@workspace/db";
 import { and, eq } from "drizzle-orm";
 import webpush from "web-push";
 import { logger } from "../logger.js";
@@ -124,7 +124,15 @@ export async function sendPushToUser(
       return { configured: true, sent: 0, failed: 0, revoked: 0, reason: "push_disabled_by_user" };
     }
     // (Unified Alerts QA-fix) Honor minimumPushSeverity. CRITICAL never blocked here.
-    const minThreshold = (prefs as { minimumPushSeverity?: string } | undefined)?.minimumPushSeverity ?? "info";
+    // The setting lives on the notification preferences (POST
+    // /notifications/preferences), not on the push-subscription preferences,
+    // which have no such column — reading it there always gave "info".
+    const [alertPrefs] = await db
+      .select({ minimumPushSeverity: notificationPreferencesTable.minimumPushSeverity })
+      .from(notificationPreferencesTable)
+      .where(eq(notificationPreferencesTable.userId, userId))
+      .limit(1);
+    const minThreshold = alertPrefs?.minimumPushSeverity ?? "info";
     if (severity !== "critical" && !severityAtLeast(severity, minThreshold)) {
       await logDelivery({ userId, channel: "push", status: "skipped", failureReason: "below_min_severity", severity, category, alertId });
       return { configured: true, sent: 0, failed: 0, revoked: 0, reason: "below_min_severity" };
