@@ -156,6 +156,7 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   // whatever master other lane tests left exposure on, so its "succeeds under
   // cap" probe no longer depends on lane ordering.
   { pkg: "@workspace/scripts", script: "test:one-click-concurrency" },
+  { pkg: "@workspace/api-server", script: "test:routes-sweep-batch3" },
   // @workspace/api-server — DB-backed node:test safety + contract tests.
   // Own disposable cluster: ignores inherited DATABASE_URL, disables TCP,
   // removes fixtures on completion. Requires initdb/pg_ctl/createdb on PATH
