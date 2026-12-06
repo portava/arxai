@@ -71,6 +71,7 @@ export interface IntegrationLaneTest {
 // lane can never silently drift apart.
 export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   { pkg: "@workspace/api-server", script: "test:investor-research" },
+  { pkg: "@workspace/api-server", script: "test:kill-switch-cooldown-db" },
   { pkg: "@workspace/api-server", script: "test:forecast-integrity" },
   // Structural receipt persistence must run against an explicitly named local
   // disposable DB. Set ARX_STRUCTURAL_TEST_DATABASE_URL as well as DATABASE_URL;

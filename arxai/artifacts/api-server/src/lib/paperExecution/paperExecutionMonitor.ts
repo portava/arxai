@@ -53,6 +53,9 @@ export interface MonitorSummary {
     decisionId: number | null;
     symbol: string;
     direction: string;
+    /** Owner and strategy of the closed order, so a caller can tell its own book from other accounts'. */
+    userId: number | null;
+    strategyId: string | null;
     hit: "TP" | "SL";
     exitPrice: number;
     /** Realized P&L in the paper account currency; null = could not be sized. */
@@ -184,6 +187,7 @@ export async function runPaperMonitor(opts?: {
     summary.closures.push({
       paperOrderId: order.id, decisionId: order.decisionId,
       symbol: order.symbol, direction: order.direction,
+      userId: order.userId ?? null, strategyId: order.strategyId ?? null,
       hit, exitPrice: Number(exitPrice.toFixed(5)), pnl: r.amount,
       outcome, pnlUnavailableReason: r.unavailableReason,
       bbStatus, bbDebriefId,
