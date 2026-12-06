@@ -171,7 +171,9 @@ export async function generateCoachReport(opts: GenerateCoachOptions): Promise<C
   try {
     const rows = await db.select().from(paperOrdersTable).where(eq(paperOrdersTable.userId, userId));
     trades = rows.map(r => ({ id: r.id, symbol: r.symbol, status: r.status, pnl: r.profitLoss ?? null, decisionId: r.decisionId ?? null, createdAt: r.createdAt }));
-    closed = trades.filter(t => t.status !== "OPEN");
+    // A finished trade only. A CANCELLED booking (it lost an idempotency race)
+    // never traded, so it is neither a closed trade nor a 0-P&L sample.
+    closed = trades.filter(t => t.status.startsWith("CLOSED"));
     dataSourcesRead.push("paper_orders");
   } catch { missingDataSources.push("paper_orders"); }
 
@@ -261,7 +263,11 @@ export async function generateCoachReport(opts: GenerateCoachOptions): Promise<C
   // Correct linkage: paper_orders.decisionId -> trade_decision_logs.id.
   const closedDecisionIds = new Set(closed.map(t => t.decisionId).filter((x): x is number => typeof x === "number"));
   const tradedDecisions = decisions.filter(d => closedDecisionIds.has(d.id));
-  const tradedDecisionWins = closed.filter(t => (t.pnl ?? 0) > 0 && t.decisionId != null && closedDecisionIds.has(t.decisionId)).length;
+  // Decisions over decisions: a decision counts as won when at least one of its
+  // closed trades won. (Counting winning TRADES over traded DECISIONS went
+  // past 100% when one decision was traded more than once.)
+  const wonDecisionIds = new Set(closed.filter(t => (t.pnl ?? 0) > 0 && t.decisionId != null).map(t => t.decisionId as number));
+  const tradedDecisionWins = tradedDecisions.filter(d => wonDecisionIds.has(d.id)).length;
   const decisionToWinRate = tradedDecisions.length > 0
     ? Number(((tradedDecisionWins / tradedDecisions.length) * 100).toFixed(2))
     : 0;

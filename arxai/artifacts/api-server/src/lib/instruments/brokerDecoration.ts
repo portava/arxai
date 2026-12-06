@@ -5,6 +5,7 @@
 //   XAUUSD.r    -> XAUUSD
 //   US30.cash   -> US30
 //   BTCUSD-pro  -> BTCUSD
+//   EURUSDc     -> EURUSD
 //   "  eurusd " -> EURUSD
 //
 // We only strip well-known broker suffixes/decorations. Anything unrecognised
@@ -17,12 +18,30 @@
 // USDT-quoted crypto) that predate the registry.
 
 import { resolveArxMarket, isApprovedArxMarket, ARX_FOCUS_MARKETS } from "@workspace/domain/market";
+import { resolveCanonicalSymbol } from "./canonicalSymbol.js";
 
 const SUFFIX_PATTERNS: RegExp[] = [
   /\.(cash|pro|raw|ecn|c|m|r|i|spot|sb)$/i,
   /[._-](cash|pro|raw|ecn|m|i|spot|sb)$/i,
-  /(?<=[A-Z]{6})[mciM]$/, // e.g. EURUSDm, EURUSDc
 ];
+
+/**
+ * One-letter account-type suffix glued to a six-letter pair: EURUSDm, EURUSDc,
+ * EURUSDi. The token is uppercased before matching, so the letter is matched
+ * in either case (the old `[mciM]` class only ever caught M). It applies only
+ * to exactly six letters plus the suffix, so PLATINUM or ALUMINIUM keep their
+ * last letter. "m" is stripped from any six-letter pair (BTCUSDm → BTCUSD);
+ * "c" and "i" only from a currency or metal pair, so BTCUSDC (a USDC-quoted
+ * market) is never turned into BTCUSD.
+ */
+function stripAccountSuffix(s: string): string {
+  const m = /^([A-Z]{6})([MCI])$/.exec(s);
+  if (!m) return s;
+  const base = m[1]!;
+  if (m[2] === "M") return base;
+  const cls = resolveCanonicalSymbol(base).assetClass;
+  return cls === "forex" || cls === "metals" ? base : s;
+}
 
 const CANONICAL_ALIASES: Record<string, string> = {
   NAS100: "NAS100",
@@ -46,7 +65,7 @@ export function normalizeSymbol(raw: string): string {
   for (const rx of SUFFIX_PATTERNS) {
     s = s.replace(rx, "");
   }
-  s = s.replace(/[^A-Z0-9]/g, "");
+  s = stripAccountSuffix(s.replace(/[^A-Z0-9]/g, ""));
   const legacy = CANONICAL_ALIASES[s] ?? s;
   // Legacy canonical mappings win when they hit the legacy list (preserves the
   // existing BTCUSDT/NAS100-style canonicals). Otherwise, resolve through the

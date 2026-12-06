@@ -13,12 +13,13 @@
 // - Scope precedence is GLOBAL > NEWS > AGENT > STRATEGY > SYMBOL. GLOBAL and
 //   NEWS use a null scopeRef (they always match). AGENT matches on the agent's
 //   id or key, STRATEGY on the decision's setup type, SYMBOL on the traded
-//   symbol, whatever the letter case. A scoped switch with no ref, or a STRATEGY
+//   instrument, whatever its spelling (letter case, alias, broker suffix). A scoped switch with no ref, or a STRATEGY
 //   switch when the setup is unknown, covers everything: an engaged switch must
 //   never read as ENGAGED and halt nothing.
 
 import { eq } from "drizzle-orm";
 import { db, selfTradeKillSwitchesTable } from "@workspace/db";
+import { normalizeSymbol } from "../instruments/index.js";
 
 export interface KillSwitchCheckInput {
   agentId: number;
@@ -43,6 +44,17 @@ function scopeRank(scope: string): number {
 }
 
 const norm = (s: string | null | undefined) => (s ?? "").trim().toUpperCase();
+
+/**
+ * Same instrument, any spelling: "V75", "Volatility 75 Index" and "R_75" are
+ * one market, as are "EURUSD" and the broker's "EURUSDm". A SYMBOL switch
+ * armed on one spelling used to miss the others and halt nothing.
+ */
+function sameInstrument(ref: string, symbol: string | null | undefined): boolean {
+  if (ref === norm(symbol)) return true;
+  const a = normalizeSymbol(ref);
+  return a !== "" && a === normalizeSymbol(symbol ?? "");
+}
 
 /**
  * Return the highest-precedence engaged kill switch that covers this agent
@@ -72,7 +84,7 @@ export async function assertAgentNotKilled(
         matches = !ref || !norm(input.strategy) || ref === norm(input.strategy);
         break;
       case "SYMBOL":
-        matches = !ref || !norm(input.symbol) || ref === norm(input.symbol);
+        matches = !ref || !norm(input.symbol) || sameInstrument(ref, input.symbol);
         break;
       default:
         matches = false;

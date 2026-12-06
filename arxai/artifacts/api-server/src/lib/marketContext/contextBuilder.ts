@@ -27,6 +27,13 @@ export interface TimeframeContext {
   swingLow: number | null;
   rangeHigh: number | null;              // breakout-up reference
   rangeLow: number | null;               // breakout-down reference
+  /** Range of the 20 candles BEFORE the last 3 (the level a recent breakout
+   *  would have crossed). Optional: absent on hand-built contexts. */
+  priorRangeHigh?: number | null;
+  priorRangeLow?: number | null;
+  /** Extremes of the last 3 candles (did price recently trade past the prior range?). */
+  recentHigh?: number | null;
+  recentLow?: number | null;
   supportLevels: number[];
   resistanceLevels: number[];
   notes?: string;
@@ -170,11 +177,12 @@ function buildEmptyTf(tf: Timeframe, source: string, notes?: string): TimeframeC
     timeframe: tf, available: false, source, asOf: null, candleCount: 0,
     lastClose: null, trendDirection: "UNKNOWN", trendStrengthScore: null,
     atr: null, swingHigh: null, swingLow: null, rangeHigh: null, rangeLow: null,
+    priorRangeHigh: null, priorRangeLow: null, recentHigh: null, recentLow: null,
     supportLevels: [], resistanceLevels: [], notes,
   };
 }
 
-function buildTf(tf: Timeframe, source: string, asOf: string | null, candles: Candle[]): TimeframeContext {
+export function buildTf(tf: Timeframe, source: string, asOf: string | null, candles: Candle[]): TimeframeContext {
   if (candles.length < 5) return buildEmptyTf(tf, source, `Only ${candles.length} candle(s) available`);
   const lastClose = candles[candles.length - 1]!.c;
   const trend = classifyTrend(candles);
@@ -183,6 +191,9 @@ function buildTf(tf: Timeframe, source: string, asOf: string | null, candles: Ca
   const window = candles.slice(-20);
   const rangeHigh = round(Math.max(...window.map((c) => c.h)));
   const rangeLow = round(Math.min(...window.map((c) => c.l)));
+  const recent = candles.slice(-3);
+  const prior = candles.slice(-23, -3);
+  const hasPrior = candles.length >= 8;
   return {
     timeframe: tf, available: true, source, asOf,
     candleCount: candles.length, lastClose: round(lastClose),
@@ -190,6 +201,10 @@ function buildTf(tf: Timeframe, source: string, asOf: string | null, candles: Ca
     atr: atr(candles, 14),
     swingHigh, swingLow,
     rangeHigh, rangeLow,
+    priorRangeHigh: hasPrior ? round(Math.max(...prior.map((c) => c.h))) : null,
+    priorRangeLow: hasPrior ? round(Math.min(...prior.map((c) => c.l))) : null,
+    recentHigh: hasPrior ? round(Math.max(...recent.map((c) => c.h))) : null,
+    recentLow: hasPrior ? round(Math.min(...recent.map((c) => c.l))) : null,
     supportLevels: supports.slice(0, 3),
     resistanceLevels: resistances.slice(0, 3),
   };

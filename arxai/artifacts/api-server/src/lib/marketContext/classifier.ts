@@ -46,6 +46,24 @@ function pickPrimary(ctx: MarketContext): { primary: TimeframeContext | null; ht
   return { primary, htf };
 }
 
+// A failed breakout needs an actual breakout attempt: one of the last 3
+// candles traded past the range set by the 20 candles before them, and both
+// the last close and the live price are back inside that prior range.
+// (rangeHigh/rangeLow include the last candle, so "close below rangeHigh" alone
+// is true for almost every candle and cannot show a failed breakout.)
+function failedBreakout(tf: TimeframeContext, trend: string, price: number, lastClose: number): boolean {
+  const { priorRangeHigh, priorRangeLow, recentHigh, recentLow } = tf;
+  if (trend === "UP") {
+    return priorRangeHigh != null && recentHigh != null
+      && recentHigh > priorRangeHigh && lastClose < priorRangeHigh && price < priorRangeHigh;
+  }
+  if (trend === "DOWN") {
+    return priorRangeLow != null && recentLow != null
+      && recentLow < priorRangeLow && lastClose > priorRangeLow && price > priorRangeLow;
+  }
+  return false;
+}
+
 export function classify(ctx: MarketContext): ClassificationResult {
   const { primary, htf } = pickPrimary(ctx);
   const evidence: string[] = [];
@@ -155,7 +173,7 @@ export function classify(ctx: MarketContext): ClassificationResult {
     const swept = (price > rangeHigh && lastClose < rangeHigh) || (price < rangeLow && lastClose > rangeLow);
     if (swept) {
       fakeoutRiskScore = 75;
-      evidence.push("Price swept range extreme and closed back inside → possible fakeout");
+      evidence.push("Price is trading past the range extreme without a candle close beyond it → possible fakeout");
     }
   }
   fakeoutRiskScore = clamp(fakeoutRiskScore);
@@ -203,9 +221,7 @@ export function classify(ctx: MarketContext): ClassificationResult {
   else if (fakeoutRiskScore >= 65) label = "Possible fakeout";
   else if (reversalRiskScore >= 70) label = "Reversal risk rising";
   else if (breakoutStrengthScore != null && breakoutStrengthScore >= 70) label = "Breakout holding";
-  else if (breakoutStrengthScore != null && breakoutStrengthScore < 40 && (trend === "UP" || trend === "DOWN") && rangeHigh != null && rangeLow != null
-           && ((trend === "UP" && price < rangeHigh && lastClose < rangeHigh)
-            || (trend === "DOWN" && price > rangeLow && lastClose > rangeLow))) label = "Failed breakout";
+  else if (breakoutStrengthScore != null && breakoutStrengthScore < 40 && failedBreakout(primary, trend, price, lastClose)) label = "Failed breakout";
   else if (retracementScore != null && retracementScore >= 60) label = "Deep retracement";
   else if (pullbackScore != null && pullbackScore >= 55) label = "Healthy pullback";
   else if (continuationScore >= 75) label = "Strong continuation";
@@ -248,7 +264,7 @@ function buildExplanation(
     case "Reversal risk rising":
       return `Reversal risk is elevated: ${evidence.find((e) => e.includes("disagrees") || e.includes("structure broken")) ?? "structure conditions weakened"}.`;
     case "Possible fakeout":
-      return `Price pushed past the recent range extreme on ${tf} but closed back inside, which is a classic fakeout pattern.`;
+      return `Price is trading past the recent range extreme on ${tf} with no candle close beyond it yet; breakouts like this often fail (fakeout risk).`;
     case "Liquidity sweep possible":
       return `A wick swept beyond a key swing on ${tf} and price returned, which often signals a liquidity sweep before continuation in the opposite direction.`;
     case "Breakout holding":

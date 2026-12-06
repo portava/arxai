@@ -30,7 +30,10 @@ export interface EnforceDangerousActionInput {
   actorRole: string | null;
   /** Operator-typed confirm phrase, if the route collected one. */
   confirmPhrase?: string | null;
-  /** Whether the operator re-authenticated recently. */
+  /**
+   * Whether the operator re-authenticated recently. Must come from a
+   * server-side record, never from the request body.
+   */
   reauthenticated?: boolean;
 }
 
@@ -119,10 +122,13 @@ export async function guardDangerousAdminAction(
   return false;
 }
 
-/** Narrow helper to read an optional confirm phrase / reauth flag off a request body. */
+/**
+ * Read the optional confirm phrase off a request body. `reauthenticated` is
+ * always false: a body flag is the client's claim, not a re-authentication
+ * (no server-side re-auth record exists yet).
+ */
 export function readStepUpContext(req: Request): { confirmPhrase: string | null; reauthenticated: boolean } {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const confirmPhrase = typeof body.confirmPhrase === "string" ? body.confirmPhrase : null;
-  const reauthenticated = body.reauthenticated === true;
-  return { confirmPhrase, reauthenticated };
+  return { confirmPhrase, reauthenticated: false };
 }

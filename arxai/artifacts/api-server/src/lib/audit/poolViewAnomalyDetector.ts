@@ -27,6 +27,7 @@ import { and, desc, eq, gte, lt } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { logger } from "../logger.js";
 import { upsertAlertOnce } from "../../routes/meAlerts.js";
+import { isAdminProductRole, normalizeProductRole } from "../auth/productRole.js";
 
 const POOL_VIEW_ACTION = "ALLOCATION_POOL_VIEWED";
 
@@ -62,10 +63,11 @@ function shortHash(input: string): string {
   return createHash("sha256").update(input).digest("hex").slice(0, 12);
 }
 
-function maskEmail(email: string | null): string {
+export function maskEmail(email: string | null): string {
   if (!email) return "unknown account";
   const at = email.indexOf("@");
-  if (at <= 1) return email;
+  if (at < 0) return "unknown account";
+  if (at <= 1) return `${email.slice(0, at)}*${email.slice(at)}`;   // was returned unmasked
   const name = email.slice(0, at);
   const domain = email.slice(at);
   const head = name.slice(0, Math.min(2, name.length));
@@ -79,7 +81,9 @@ async function loadAdminRecipientIds(): Promise<number[]> {
     .select({ id: usersTable.id, role: usersTable.role, isSystemUser: usersTable.isSystemUser })
     .from(usersTable);
   return rows
-    .filter((u) => (u.role === "ADMIN" || u.role === "OWNER") && !u.isSystemUser)
+    // Same normalization as every admin guard (trim + case-insensitive), so an
+    // admin whose role is stored as "admin" still receives security alerts.
+    .filter((u) => isAdminProductRole(normalizeProductRole(u.role)) && !u.isSystemUser)
     .map((u) => u.id);
 }
 

@@ -126,11 +126,19 @@ export function decide(input: RuleInput): TradeDecision {
   }
 
   // Useful aggregates (null-safe).
-  const reversal = s.reversalRiskScore ?? cls.reversalRiskScore ?? null;
+  // The intelligence scores (s.*) are relative to the trade's side. The
+  // classifier's (cls.*) describe the market's own trend, whatever the trade's
+  // side: a strong DOWN-trend continuation is not continuation for a BUY. So
+  // the classifier's continuation/pullback/trend strength stand in only when
+  // the trade is aligned with the trend, and its reversal risk (the trend
+  // turning) counts against the trade only when the trade is not fighting it.
+  const aligned = tc.trendAlignment === "ALIGNED";
+  const fighting = tc.trendAlignment === "FIGHTING";
+  const reversal = s.reversalRiskScore ?? (fighting ? null : cls.reversalRiskScore) ?? null;
   const fakeout = s.fakeoutRiskScore ?? cls.fakeoutRiskScore ?? null;
-  const continuation = s.continuationScore ?? cls.continuationScore ?? null;
-  const pullback = s.pullbackScore ?? cls.pullbackScore ?? null;
-  const trend = s.trendStrengthScore ?? cls.trendStrengthScore ?? null;
+  const continuation = s.continuationScore ?? (aligned ? cls.continuationScore : null) ?? null;
+  const pullback = s.pullbackScore ?? (aligned ? cls.pullbackScore : null) ?? null;
+  const trend = s.trendStrengthScore ?? (aligned ? cls.trendStrengthScore : null) ?? null;
   const closeUrg = s.closeUrgencyScore ?? ep.closeUrgencyScore ?? null;
   const chop = cls.chopRiskScore ?? null;
   const giveback = input.scoring.derived.profitGivebackPercent;

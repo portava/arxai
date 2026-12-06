@@ -33,4 +33,9 @@ test("a broker's symbol decoration is the same instrument", () => {
   assert.equal(chooseGovernedPosition([demo], { symbol: "EURUSDm", side: "buy" })?.venue, "DEMO");
 });
 
+test("a cent-account position on EURUSDc is the EURUSD position the trader acts on", () => {
+  assert.equal(chooseGovernedPosition([pos({ symbol: "EURUSDc" })], { symbol: "EURUSD", side: "BUY" })?.venue, "DEMO");
+  assert.equal(chooseGovernedPosition([pos({ symbol: "EURUSDi" })], { symbol: "EURUSD", side: "BUY" })?.venue, "DEMO");
+});
+
 test("no candidate is null", () => assert.equal(chooseGovernedPosition([], { venue: "DEMO" }), null));
