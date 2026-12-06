@@ -136,8 +136,10 @@ export async function ensureTierState(
       nextTierThreshold: BASE_TIER_LADDER[1]?.navMin ?? null,
       nextTierEstimatedPrice: BASE_TIER_LADDER[1]?.sharePrice ?? null,
     })
+    .onConflictDoNothing({ target: fundBookPoolTierStateTable.strategyPoolId })
     .returning();
-  return inserted[0]!;
+  // A concurrent first use inserted it first: read the row that won.
+  return inserted[0] ?? (await getPoolTierState(poolId, runner))!;
 }
 
 // ── Recompute and advance tier ────────────────────────────────────────────────

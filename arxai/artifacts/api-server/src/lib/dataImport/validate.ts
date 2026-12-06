@@ -99,6 +99,11 @@ export function validateAndNormalize(
       quality.invalidOhlcCount++;
       continue;
     }
+    if (o <= 0 || h <= 0 || l <= 0 || cl <= 0) {
+      rejected.push({ index: i, reason: "non-positive price" });
+      quality.invalidOhlcCount++;
+      continue;
+    }
     if (h < l || h < Math.max(o, cl) || l > Math.min(o, cl)) {
       rejected.push({ index: i, reason: "OHLC inconsistent (high<low or high<max(o,c) or low>min(o,c))" });
       quality.invalidOhlcCount++;
