@@ -66,14 +66,21 @@ export async function setOperationalMode(input: SetOperationalModeInput): Promis
     return { ok: false, rejected: "REASON_REQUIRED", state: await getOperationalMode() };
   }
 
+  // The settings row may not exist yet on a fresh database; an UPDATE would
+  // then change nothing while this reported ok:true (a LOCKDOWN silently
+  // ignored). Ensure the singleton row first, and confirm the write landed.
+  await getSettings();
   const now = new Date();
-  await db.update(securitySettingsTable).set({
+  const written = await db.update(securitySettingsTable).set({
     operationalMode: input.mode,
     operationalModeReason: reason,
     operationalModeChangedAt: now,
     operationalModeChangedBy: input.changedBy,
     updatedAt: now,
-  });
+  }).returning({ mode: securitySettingsTable.operationalMode });
+  if (written.length === 0 || written.some((w) => w.mode !== input.mode)) {
+    throw new Error(`security operational mode write did not land (requested ${input.mode})`);
+  }
 
   // Tamper-evident, hash-chained record of the mode change (best-effort).
   await mirrorCriticalEvent({
