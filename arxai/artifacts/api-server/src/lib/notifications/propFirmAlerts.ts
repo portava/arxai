@@ -17,6 +17,8 @@ export const PROP_LIVE_LOCK_LANG = "Live execution remains locked.";
 
 export type PropFirmAlertKind =
   | "TRAILING_DRAWDOWN_WARN" | "TRAILING_DRAWDOWN_BREACH"
+  | "DAILY_LOSS_WARN" | "DAILY_LOSS_BREACH"
+  | "TOTAL_DRAWDOWN_WARN" | "TOTAL_DRAWDOWN_BREACH"
   | "MAX_RISK_PER_TRADE_WARN" | "MAX_RISK_PER_TRADE_BREACH"
   | "MAX_OPEN_TRADES" | "MAX_PENDING_ORDERS"
   | "MAX_POSITION_SIZE_WARN" | "MAX_POSITION_SIZE_BREACH"
@@ -54,6 +56,10 @@ export function buildPropFirmAlert(kind: PropFirmAlertKind, args: PropAlertArgs)
   const sevByKind: Record<PropFirmAlertKind, NotifSeverity> = {
     TRAILING_DRAWDOWN_WARN: "WARNING",
     TRAILING_DRAWDOWN_BREACH: "CRITICAL",
+    DAILY_LOSS_WARN: "WARNING",
+    DAILY_LOSS_BREACH: "CRITICAL",
+    TOTAL_DRAWDOWN_WARN: "WARNING",
+    TOTAL_DRAWDOWN_BREACH: "CRITICAL",
     MAX_RISK_PER_TRADE_WARN: "WARNING",
     MAX_RISK_PER_TRADE_BREACH: "HIGH",
     MAX_OPEN_TRADES: "HIGH",
@@ -72,6 +78,10 @@ export function buildPropFirmAlert(kind: PropFirmAlertKind, args: PropAlertArgs)
   const titleByKind: Record<PropFirmAlertKind, string> = {
     TRAILING_DRAWDOWN_WARN:   "Trailing drawdown warning",
     TRAILING_DRAWDOWN_BREACH: "Trailing drawdown breached",
+    DAILY_LOSS_WARN:          "Daily loss limit warning",
+    DAILY_LOSS_BREACH:        "Daily loss limit breached",
+    TOTAL_DRAWDOWN_WARN:      "Max drawdown warning",
+    TOTAL_DRAWDOWN_BREACH:    "Max drawdown breached",
     MAX_RISK_PER_TRADE_WARN:  "Max risk per trade warning",
     MAX_RISK_PER_TRADE_BREACH:"Max risk per trade breached",
     MAX_OPEN_TRADES:          "Max open trades reached",
@@ -132,6 +142,14 @@ export function violationToAlertKind(args: {
   switch (args.type) {
     case "TRAILING_DRAWDOWN":
       return args.severity === "HARD" ? "TRAILING_DRAWDOWN_BREACH" : "TRAILING_DRAWDOWN_WARN";
+    // The evaluator's two account-level failure rules (HARD fails the
+    // challenge). Before, neither raised any alert.
+    case "DAILY_LOSS":
+      return args.severity === "HARD" ? "DAILY_LOSS_BREACH" : args.severity === "WARN" ? "DAILY_LOSS_WARN" : null;
+    case "TOTAL_DRAWDOWN":
+      return args.severity === "HARD" ? "TOTAL_DRAWDOWN_BREACH" : args.severity === "WARN" ? "TOTAL_DRAWDOWN_WARN" : null;
+    // Per-trade rules use the evaluator's scale: WARN = limit exceeded,
+    // INFO = approaching.
     case "MAX_RISK_PER_TRADE":
       return args.severity === "WARN" ? "MAX_RISK_PER_TRADE_BREACH" : "MAX_RISK_PER_TRADE_WARN";
     case "MAX_OPEN_TRADES":
