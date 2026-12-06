@@ -8,7 +8,10 @@
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 
-type CalMode = "fetch_error" | "throw" | "not_configured" | "connected";
+type CalMode = "fetch_error" | "throw" | "not_configured" | "connected" | "fred_date_only" | "te_midnight";
+// A FRED release with no published clock time arrives as a midnight-UTC sentinel.
+const SENTINEL = "2026-12-08T00:00:00.000Z";
+const ESTR = { id: "fred-estr", title: "Euro Short-Term Rate", currency: "EUR", impact: "low", eventTimeIso: SENTINEL, affectedMarkets: [] };
 let calMode: CalMode = "fetch_error";
 
 mock.module("../../assistant/marketProvider.js", {
@@ -27,6 +30,12 @@ mock.module("../economicCalendarProvider.js", {
       }
       if (calMode === "not_configured") {
         return { connected: false, provider: "none", status: "missing", events: [], providerState: "not_configured" };
+      }
+      if (calMode === "fred_date_only") {
+        return { connected: true, provider: "fred", status: "ok", events: [ESTR], providerState: "connected" };
+      }
+      if (calMode === "te_midnight") {
+        return { connected: true, provider: "trading_economics", status: "ok", events: [ESTR], providerState: "connected" };
       }
       return { connected: true, provider: "trading_economics", status: "empty", events: [], providerState: "connected" };
     },
@@ -93,4 +102,22 @@ test("scheduledEventRisk names what was checked: failed read, connected calendar
   const synth = await getNewsIntelligence("Volatility 10 Index");
   assert.equal(synth.scheduledEventRisk, "not_applicable");
   assert.doesNotMatch(synth.warningSummary, /not checked/i);
+});
+
+// Ten minutes before the sentinel the pack must not announce the release "in
+// 10m": FRED published a date, not a time. The same event from a provider that
+// does publish clock times keeps its real countdown.
+test("FRED date-only release: no countdown to the midnight sentinel", async () => {
+  mock.timers.enable({ apis: ["Date"], now: Date.parse(SENTINEL) - 10 * 60_000 });
+  try {
+    calMode = "fred_date_only";
+    const pack = await getNewsIntelligence("EURJPY");
+    assert.equal(pack.upcomingEvent, null, "no release time is known, so there is no upcoming countdown");
+    assert.doesNotMatch(pack.warningSummary, /in 10m/);
+    calMode = "te_midnight";
+    const control = await getNewsIntelligence("EURCAD");
+    assert.equal(control.upcomingEvent?.minutesUntil, 10, "a provider clock time at midnight is a real time");
+  } finally {
+    mock.timers.reset();
+  }
 });

@@ -96,6 +96,21 @@ async function countOpen(ownerUserId: number | null): Promise<{ total: number; b
   return { total: rows.length, bySymbolDir: map };
 }
 
+type MonitorClosure = Awaited<ReturnType<typeof runPaperMonitor>>["closures"][number];
+
+/**
+ * Closures that put the autopilot on its post-loss cooldown: LOSSES in the
+ * autopilot owner's own book. The cycle's monitor settles every account's
+ * paper orders, so another trader's loss must not pause the autopilot; and a
+ * loss is a loss whether or not its debrief was written (the cooldown used to
+ * sit inside the "debrief created" branch, so a failed or already-existing
+ * debrief meant no cooldown).
+ */
+export function postLossCooldownClosures(closures: readonly MonitorClosure[], ownerUserId: number): MonitorClosure[] {
+  const book = eeBook(ownerUserId);
+  return closures.filter((cl) => cl.outcome === "LOSS" && cl.userId === book.owner && cl.strategyId === book.strategyId);
+}
+
 interface AutomationHealth { paused: boolean; reason: string; errorRate: number | null; cycles: number }
 
 /** Share of this owner's cycles in the last week that failed; above 20% the autopilot pauses. */
@@ -336,15 +351,15 @@ export async function runOneCycle(opts?: { settingsOverride?: Partial<AutopilotS
                 details: { learningEventId: lev[0].id, mistakeTags: lev[0].mistakeTags } });
             }
           }
-          if (cl.outcome === "LOSS") {
-            await applyCooldown(cl.symbol, cl.direction,
-              `Post-loss cooldown after trade #${cl.paperOrderId}`,
-              settings.cooldownMinutesAfterLoss, { tradeId: cl.paperOrderId });
-            await logCycle({ cycleId, symbol: cl.symbol, step: "COOLDOWN", status: "OK",
-              message: `Applied post-loss cooldown ${settings.cooldownMinutesAfterLoss}m`,
-              details: { minutes: settings.cooldownMinutesAfterLoss } });
-          }
         }
+      }
+      for (const cl of postLossCooldownClosures(monitor.closures, ownerUserId)) {
+        await applyCooldown(cl.symbol, cl.direction,
+          `Post-loss cooldown after trade #${cl.paperOrderId}`,
+          settings.cooldownMinutesAfterLoss, { tradeId: cl.paperOrderId });
+        await logCycle({ cycleId, symbol: cl.symbol, step: "COOLDOWN", status: "OK",
+          message: `Applied post-loss cooldown ${settings.cooldownMinutesAfterLoss}m`,
+          details: { minutes: settings.cooldownMinutesAfterLoss } });
       }
     } catch (err) {
       const msg = String(err).slice(0, 300);

@@ -231,8 +231,15 @@ export async function scanChartAlerts(
       severity: "info" | "warning" | "critical",
       title: string,
       message: string,
-    ) => fireKeyed(`${alertType}:${symbol}`, severity, title, message);
-    const clear = (alertType: string) => clearKeyed(`${alertType}:${symbol}`);
+    ) => fireKeyed(`${alertType}:${symbol}:${timeframe}`, severity, title, message);
+    // Chart-state alerts are per timeframe: the snapshot they compare against is
+    // stored per (symbol, timeframe), and the alert text names the timeframe. A
+    // symbol-only key let one timeframe clear another's still-valid alert and
+    // the hourly dedupe swallow the second timeframe's alert.
+    const clear = (alertType: string) => clearKeyed(`${alertType}:${symbol}:${timeframe}`);
+    // A stale / not-AI-usable feed pauses every alert read off the candles
+    // themselves (setup stage, momentum, price crossings): no fire and no clear.
+    const candlesTrusted = !now.feedBad;
 
     // ── 1. Setup became actionable (ready) — trade-oriented ──────────────────
     if (!isInvestor) {
@@ -250,8 +257,14 @@ export async function scanChartAlerts(
       }
     }
 
+    if (!isInvestor && !candlesTrusted && now.stage !== (prev?.stage ?? null)) {
+      suppressed.push(
+        `Setup alerts paused — the ${display} (${timeframe}) feed is stale or not AI-usable.`,
+      );
+    }
+
     // ── 1b. Setup advanced from watchlist → active (triggered) ───────────────
-    if (!isInvestor) {
+    if (!isInvestor && candlesTrusted) {
       const nowActive = now.stage != null && ACTIVE_STAGES.has(now.stage);
       const prevActive = prev?.stage != null && ACTIVE_STAGES.has(prev.stage);
       const cameFromWatchlist =
@@ -269,7 +282,7 @@ export async function scanChartAlerts(
     }
 
     // ── 1c. Retest holds (setup reached confirmation) ────────────────────────
-    if (!isInvestor) {
+    if (!isInvestor && candlesTrusted) {
       const nowConfirm = now.stage === "confirmation_needed";
       const prevConfirm = prev?.stage === "confirmation_needed";
       if (nowConfirm && !prevConfirm) {
@@ -285,7 +298,7 @@ export async function scanChartAlerts(
     }
 
     // ── 2. Setup went stale (distinct from invalid) ─────────────────────────
-    if (!isInvestor) {
+    if (!isInvestor && candlesTrusted) {
       const nowStale = now.stage === "stale";
       const prevStale = prev?.stage === "stale";
       if (nowStale && !prevStale) {
@@ -516,9 +529,13 @@ export async function scanChartAlerts(
     // only ever FIRES for non-investors: the ONLY alert an investor receives is
     // the non-trade "feed degraded" notice (investors cannot set price alerts —
     // the chart command menu is fully suppressed for them).
+    // A crossing is judged only on a trusted close: a stale candle firing it
+    // would also mark the one-shot alert triggered, so the real crossing would
+    // never alert. The held close (below) stays the "before" price.
     const prevClose = prev?.lastClose ?? null;
     if (nowClose !== null) {
       const priceAlerts = await listActivePriceAlerts(userId, symbol);
+      let priceHeld = 0;
       const nowMs = Date.now();
       for (const a of priceAlerts) {
         // Expire annotations whose window has passed (honest soft-delete).
@@ -528,6 +545,7 @@ export async function scanChartAlerts(
         }
         // A price-alert crossing is never surfaced to an investor.
         if (isInvestor) continue;
+        if (!candlesTrusted) { priceHeld += 1; continue; }
         const crossedUp =
           a.direction === "above" &&
           prevClose !== null &&
@@ -564,12 +582,25 @@ export async function scanChartAlerts(
           });
         }
       }
+      if (priceHeld > 0) {
+        suppressed.push(
+          `${priceHeld} price alert(s) held — the ${display} (${timeframe}) feed is stale, so a crossing cannot be trusted.`,
+        );
+      }
     }
 
     // While the feed is bad, keep the previous flame read as the held state so a
     // stale-feed scan never becomes the "before" of the next real transition.
+    // Likewise the setup stage and the last close: the next trusted scan compares
+    // against the last trusted read, not a stale one.
     const persisted: AlertSnapshot = now.feedBad
-      ? { ...now, flameStage: prev?.flameStage ?? null, entryTiming: prev?.entryTiming ?? null }
+      ? {
+          ...now,
+          stage: prev?.stage ?? null,
+          lastClose: prev?.lastClose ?? null,
+          flameStage: prev?.flameStage ?? null,
+          entryTiming: prev?.entryTiming ?? null,
+        }
       : now;
     await saveSnapshot(userId, symbol, timeframe, persisted);
     return {

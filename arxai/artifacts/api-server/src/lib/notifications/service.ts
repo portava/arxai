@@ -68,15 +68,44 @@ export async function getPreferences(userId: number): Promise<Prefs> {
   return created;
 }
 
-export async function setPreferences(userId: number, input: Partial<Omit<Prefs, "id"|"createdAt"|"updatedAt"|"userId">>) {
+// The only columns a trader may change, each with its accepted values. The
+// request body used to be spread into the UPDATE whole, so `{ userId: 7 }`
+// moved the caller's row onto trader 7 (whose reads then picked between two
+// rows), and `id` / timestamps were writable too. Ownership, ids, timestamps
+// and the two forced-on safety columns are never taken from input.
+const BOOLEAN_PREFERENCES = [
+  "inAppEnabled", "tradeAlertsEnabled", "learningAlertsEnabled", "coachAlertsEnabled",
+  "replayAlertsEnabled", "dataAlertsEnabled", "brokerAlertsEnabled", "digestEnabled", "quietHoursEnabled",
+] as const;
+const PUSH_SEVERITIES = new Set(["info", "warning", "critical"]);
+const DIGEST_FREQUENCIES = new Set(["DAILY", "WEEKLY", "OFF"]);
+const CLOCK_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** The editable subset of a preferences body; anything else is dropped. */
+export function editablePreferences(input: unknown): Partial<Prefs> {
+  const b = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const out: Partial<Prefs> = {};
+  for (const k of BOOLEAN_PREFERENCES) if (typeof b[k] === "boolean") out[k] = b[k] as boolean;
+  if (typeof b["minimumPushSeverity"] === "string" && PUSH_SEVERITIES.has(b["minimumPushSeverity"])) out.minimumPushSeverity = b["minimumPushSeverity"];
+  if (typeof b["digestFrequency"] === "string" && DIGEST_FREQUENCIES.has(b["digestFrequency"])) out.digestFrequency = b["digestFrequency"];
+  for (const k of ["quietHoursStart", "quietHoursEnd"] as const) {
+    if (b[k] === null) out[k] = null;
+    else if (typeof b[k] === "string" && CLOCK_RE.test(b[k] as string)) out[k] = b[k] as string;
+  }
+  return out;
+}
+
+export async function setPreferences(userId: number, input: unknown) {
   const cur = await getPreferences(userId);
-  const merged = { ...cur, ...input, updatedAt: new Date() };
-  // Hard rule: critical alerts cannot be turned off, safety_alerts cannot be disabled.
-  merged.criticalAlertsAlwaysOn = true;
-  merged.safetyAlertsEnabled = true;
   await db.update(notificationPreferencesTable)
-    .set(merged)
-    .where(eq(notificationPreferencesTable.id, cur.id));
+    .set({
+      ...editablePreferences(input),
+      // Hard rule: critical alerts cannot be turned off, safety_alerts cannot be disabled.
+      criticalAlertsAlwaysOn: true,
+      safetyAlertsEnabled: true,
+      updatedAt: new Date(),
+    })
+    .where(and(eq(notificationPreferencesTable.id, cur.id), eq(notificationPreferencesTable.userId, userId)));
   return getPreferences(userId);
 }
 
@@ -110,13 +139,18 @@ export async function notify(input: NotifyInput & { userId?: number | null }, op
   const prefsUserId = typeof input.userId === "number" ? input.userId : 1;
   const prefs = await getPreferences(prefsUserId);
   const isCritical = input.severity === "CRITICAL";
+  // SAFETY and RISK alerts cannot be disabled (setPreferences forces
+  // safetyAlertsEnabled on), so the in-app switch must not silence them
+  // either: before, in_app_enabled=false dropped every non-critical one
+  // (e.g. "Command blocked by safety gate", WARNING).
+  const alwaysDelivered = isCritical || input.type === "SAFETY" || input.type === "RISK";
 
   await logEvent(null, "EVENT_RECEIVED", input.severity, `Event from ${input.sourceBuild} type=${input.type} dedupe=${input.dedupeKey}`, {
     type: input.type, sourceBuild: input.sourceBuild,
   });
 
-  // Preference gate (CRITICAL bypasses)
-  if (!isCritical) {
+  // Preference gate (CRITICAL, SAFETY and RISK bypass)
+  if (!alwaysDelivered) {
     if (!prefs.inAppEnabled) {
       await logEvent(null, "PREF_BLOCKED", "INFO", "in_app_enabled=false", { dedupeKey: input.dedupeKey });
       return { status: "SKIPPED", notification: null, reason: "in_app_enabled=false" };
