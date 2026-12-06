@@ -89,6 +89,9 @@ export const POOL_ORDER: readonly PoolKey[] = [
  * Lazily seed the four pools and their CURRENT NAV rows (NAV $1.00, zero units).
  * Idempotent — only inserts what is missing. Mirrors ensureStrategyProfiles().
  */
+// Seeds are written with ON CONFLICT DO NOTHING: on a fresh install several
+// requests (the Fund Book page loads its panels in parallel) reach this at
+// once, and a plain insert made all but the first fail with a duplicate key.
 export async function ensurePools(): Promise<StrategyPool[]> {
   const existing = await db.select().from(strategyPoolsTable);
   const byKey = new Map(existing.map((p) => [p.poolKey, p]));
@@ -101,7 +104,7 @@ export async function ensurePools(): Promise<StrategyPool[]> {
         description: s.description,
         riskLevel: s.riskLevel,
       })),
-    );
+    ).onConflictDoNothing({ target: strategyPoolsTable.poolKey });
   }
   const pools = await db.select().from(strategyPoolsTable);
 
@@ -118,7 +121,7 @@ export async function ensurePools(): Promise<StrategyPool[]> {
         totalPoolValue: round2(p.startingCapital),
         highWaterValue: round2(p.startingCapital),
       })),
-    );
+    ).onConflictDoNothing({ target: strategyPoolNavTable.strategyPoolId });
   }
 
   return pools.sort(
