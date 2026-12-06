@@ -255,7 +255,8 @@ router.get("/admin/security/operational-mode", async (req, res, next) => {
 
 // ── POST /admin/security/operational-mode ────────────────────────────────────
 // Dangerous admin action: change the operational mode. Step-up gated
-// (CONFIRM_PHRASE "SET SECURITY MODE" or recent reauth) + every attempt audited.
+// (CONFIRM_PHRASE "SET SECURITY MODE"; REAUTH needs a server-side record that
+// does not exist yet, so a client-sent flag never counts) + every attempt audited.
 // Repeated step-up failures trip the ADMIN_ACTION_FAILED cooldown. This can only
 // ADD caution — it never relaxes an existing trade/auth gate.
 
@@ -263,6 +264,8 @@ const setOperationalModeSchema = z.object({
   mode: z.string().min(1).max(32),
   reason: z.string().min(3).max(500),
   confirmPhrase: z.string().max(128).optional(),
+  // Accepted for compatibility but never trusted: there is no server-side
+  // re-authentication record, so a client cannot claim it.
   reauthenticated: z.boolean().optional(),
 });
 
@@ -277,7 +280,7 @@ router.post("/admin/security/operational-mode", async (req, res, next) => {
       res.status(400).json({ error: "Invalid request" });
       return;
     }
-    const { mode, reason, confirmPhrase, reauthenticated } = parsed.data;
+    const { mode, reason, confirmPhrase } = parsed.data;
 
     // Shared dangerous-admin-action chokepoint: repeated-failure lockout
     // pre-check → action rate limit → step-up (audited). Additive caution only.
@@ -286,7 +289,10 @@ router.post("/admin/security/operational-mode", async (req, res, next) => {
       adminId,
       actorRole,
       confirmPhrase,
-      reauthenticated,
+      // REAUTH is satisfiable only from a server-side record, which does not
+      // exist yet; the body's `reauthenticated` would let any admin client skip
+      // the confirm phrase and audit a re-authentication that never happened.
+      reauthenticated: false,
     });
     if (!guard) return;
 

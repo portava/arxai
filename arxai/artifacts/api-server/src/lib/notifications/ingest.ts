@@ -216,7 +216,9 @@ export async function ingest(opts: { limitPerSource?: number; userId: number }) 
       const inp = ruleAADecision({
         decisionId: r.id, symbol: r.symbol ?? undefined,
         shouldTrade: r.shouldTrade ?? false,
-        reason: r.invalidationReason ?? r.tradeWindowReason ?? undefined,
+        // Both columns default to "" (never null): an empty invalidation
+        // reason must fall through to the trade-window reason.
+        reason: r.invalidationReason || r.tradeWindowReason || undefined,
         riskScore: r.riskScore ?? undefined,
       });
       await fire(s, inp, `AA:decision:${r.id}:${ts(r.createdAt)}`);

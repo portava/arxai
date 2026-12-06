@@ -92,13 +92,16 @@ export function buildTradeContext(input: TradeContextInput): TradeContextResult 
   if (invAtr != null && invAtr < 0.5) tradeLabel = "Trade invalidation near";
 
   // Profit protection / exit review on peak fade.
-  const peak = input.peakPnl ?? 0;
-  const pnl = input.unrealizedPnl ?? 0;
-  if (peak > 0 && pnl > 0 && pnl < peak * 0.5) {
-    tradeLabel = "Profit protection needed";
-    rationale.push(`P&L has faded from peak ${peak.toFixed(2)} to ${pnl.toFixed(2)}.`);
+  // Both values must be known: a missing P&L read as 0 would invent an exit review.
+  const peak = input.peakPnl;
+  const pnl = input.unrealizedPnl;
+  if (peak != null && pnl != null && peak > 0) {
+    if (pnl > 0 && pnl < peak * 0.5) {
+      tradeLabel = "Profit protection needed";
+      rationale.push(`P&L has faded from peak ${peak.toFixed(2)} to ${pnl.toFixed(2)}.`);
+    }
+    if (pnl <= 0) tradeLabel = "Exit review recommended";
   }
-  if (peak > 0 && pnl <= 0) tradeLabel = "Exit review recommended";
 
   // Scenario narratives — explicitly cautious.
   const upSide = side === "BUY";

@@ -52,6 +52,8 @@ export interface BehaviorProtectionResult {
 }
 
 const WINDOW_HOURS = 24;
+export const BEHAVIOR_UNAVAILABLE_SUMMARY =
+  "Your recent trading history could not be read just now, so no behavior check was made.";
 const OVERTRADE_THRESHOLD = 20; // trades in the window (mirrors existing tooling).
 const REVENGE_WINDOW_MS = 15 * 60_000; // a new entry within 15m of a loss close.
 const BIAS_LOCK_MIN_LOSING_STREAK = 4; // same-direction losing streak.
@@ -261,12 +263,14 @@ export async function getBehaviorProtection(
     };
   } catch (err) {
     logger.warn({ err, userId }, "behaviorProtection: failed (degrading to empty)");
+    // Fail open (no signals), but say the history was not read: "nothing stands
+    // out" would present an unchecked history as a clean one.
     return {
       applicable: true,
       windowHours: WINDOW_HOURS,
       signals: [],
       hasSignals: false,
-      summary: "Nothing in your recent activity stands out. Trade your plan.",
+      summary: BEHAVIOR_UNAVAILABLE_SUMMARY,
       generatedAt: new Date().toISOString(),
     };
   }

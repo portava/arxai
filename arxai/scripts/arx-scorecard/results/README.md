@@ -1,5 +1,38 @@
 # Latest Tier 1 measurement
 
+**TIER 1 COMPLETE — READY FOR BROKER VALIDATION** at candidate `55027ae4644aa928a151f91d2c6e795912fce292` (2026-12-05).
+
+- Architecture: **25/25 PASS**. Since the full re-attestation at `c57fbd7c9` this commit adds #222 and
+  #223. Their changes were read as full diffs, `brokerHub/pendingOrderSweep.ts` in full and EA v1.36 as
+  its full diff against v1.35. The affected suites were run on a disposable PostgreSQL.
+- Residuals from the previous record, fixed at this commit:
+  - #223: a pending order cancelled in the MT5 terminal stayed listed and counted as pending exposure
+    until an ARX cancel. Per-bridge sweeps now take it out after 3 reliable sweeps in a row, the first
+    at least 120 s old, leave it out. No row changes, and without that evidence the order still counts.
+  - #222: bridges without a connection id could take another broker's clock offset from the shared
+    bucket (it now answers only while its samples agree), and the position-truth adapter no longer
+    reads a trader-wide snapshot marker.
+  - #223: EA source v1.36 fixes the v1.35 defects (non-BUY sides sent as SELL, 2-decimal volumes,
+    a lot ceiling that could not be cleared, an unknown-only allow-list read as no restriction, a
+    deal-history claim, older self-update offers taken). The owner still compiles it in MetaEditor.
+- Verification: **3/3 PASS**: types, 90/90 guards (40/40 guard self-tests) and regressions, from
+  CI run 47563924513 on this exact commit.
+- Operations: **5 UNKNOWN, 1 FAIL (not deployed)**. All six are owner actions.
+- The live-model Eleanor eval on this commit **PASSED** (run 47563927649): 51/51 answered,
+  110/112 claims verified (98.2%), 0 ungrounded claims reaching the user.
+- This is not a claim of production readiness. What is still open (in-memory sweep evidence, the
+  v1.36 compile, owner decisions) and the owner-only operations gates are listed in the evidence
+  limitations.
+
+[Offline dashboard](2026-12-05-55027ae4/index.html) ·
+[CSV](2026-12-05-55027ae4/scorecard.csv) ·
+[Metrics](2026-12-05-55027ae4/metrics.json) ·
+[Evidence and log digests](2026-12-05-55027ae4/evidence.json)
+
+# Previous measurement: 2026-12-05, `c57fbd7c9`
+
+The text below describes that commit only.
+
 **TIER 1 COMPLETE — READY FOR BROKER VALIDATION** at candidate `c57fbd7c933aa2876e1b5ca484e43f55468b29c5` (2026-12-05).
 
 - Architecture: **25/25 PASS**. All five domains were re-attested in this pass: Risk Governor,
