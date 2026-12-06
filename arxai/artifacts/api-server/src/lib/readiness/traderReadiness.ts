@@ -14,7 +14,7 @@
 // (paperTradingAllowed, allowedActions …) are kept for the screens that show
 // them; they are advisory labels.
 
-import { randomUUID } from "node:crypto";
+import { governorIdFor } from "./governorScope.js";
 import { computeTimingRead } from "../../brain/timing/marketTimingBrainService.js";
 import {
   db,
@@ -822,7 +822,7 @@ export const GOVERNOR_LIVE_STATUS_SCOPE =
 
 export async function evaluateReadiness(opts: EvaluateOpts = {}): Promise<GovernorEvaluation> {
   const log = opts.log ?? defaultLog();
-  const governorId = opts.governorId ?? `gov_${randomUUID()}`;
+  const governorId = opts.governorId ?? governorIdFor(opts.userId ?? null);
   const startedAt = new Date();
   log.info("evaluation started", { governorId });
 

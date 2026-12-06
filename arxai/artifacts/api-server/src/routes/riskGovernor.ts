@@ -11,6 +11,7 @@ import { z } from "zod/v4";
 import { db, riskGovernorEvaluationsTable, riskGovernorEventsTable } from "@workspace/db";
 import { desc } from "drizzle-orm";
 import { evaluateReadiness, type SimulateOverrides } from "../lib/readiness/traderReadiness.js";
+import { governorScopeWhere } from "../lib/readiness/governorScope.js";
 import { canSeeLegacyRows } from "../lib/auth/ownerScope.js";
 import type { Request } from "express";
 
@@ -65,7 +66,9 @@ router.post("/risk-governor/evaluate", async (req, res) => {
 router.get("/risk-governor/evaluations", async (req, res) => {
   const limit = Math.max(1, Math.min(200, Number(req.query.limit ?? 20)));
   try {
+    // A trader sees only their own evaluations; operators see the install.
     const rows = await db.select().from(riskGovernorEvaluationsTable)
+      .where(governorScopeWhere(riskGovernorEvaluationsTable.governorId, scopeOf(req)))
       .orderBy(desc(riskGovernorEvaluationsTable.createdAt)).limit(limit);
     res.json(envelope({ evaluations: rows, count: rows.length }));
   } catch (err) {
@@ -78,6 +81,7 @@ router.get("/risk-governor/events", async (req, res) => {
   const limit = Math.max(1, Math.min(500, Number(req.query.limit ?? 50)));
   try {
     const rows = await db.select().from(riskGovernorEventsTable)
+      .where(governorScopeWhere(riskGovernorEventsTable.governorId, scopeOf(req)))
       .orderBy(desc(riskGovernorEventsTable.createdAt)).limit(limit);
     res.json(envelope({ events: rows, count: rows.length }));
   } catch (err) {
@@ -93,10 +97,13 @@ router.post("/risk-governor/demo", async (req, res) => {
       warn: (m: string, x?: Record<string, unknown>) => req.log?.warn?.(x ?? {}, `HH governor: ${m}`),
       error: (m: string, x?: Record<string, unknown>) => req.log?.error?.(x ?? {}, `HH governor: ${m}`),
     };
-    const e = await evaluateReadiness({ persist: true, log, userId: scopeOf(req) });
+    const scope = scopeOf(req);
+    const e = await evaluateReadiness({ persist: true, log, userId: scope });
     const recent = await db.select().from(riskGovernorEvaluationsTable)
+      .where(governorScopeWhere(riskGovernorEvaluationsTable.governorId, scope))
       .orderBy(desc(riskGovernorEvaluationsTable.createdAt)).limit(5);
     const recentEvents = await db.select().from(riskGovernorEventsTable)
+      .where(governorScopeWhere(riskGovernorEventsTable.governorId, scope))
       .orderBy(desc(riskGovernorEventsTable.createdAt)).limit(10);
     res.json(envelope({ demo: true, governor: e, recent_evaluations: recent.length, recent_events: recentEvents.length }));
   } catch (err) {
