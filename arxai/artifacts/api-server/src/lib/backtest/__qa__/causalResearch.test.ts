@@ -129,7 +129,10 @@ test("legacy same-bar fill/gap assumptions are demonstrated, not silently upgrad
   const legacy = simulateBacktest("TEST", bars.map(b => ({ ...b, time: new Date(b.openTimeMs).toISOString() })),
     (window, i) => ({ direction: i === 51 ? "BUY" : "WAIT", entryPrice: window.at(-1)!.close, stopLoss: 107, takeProfit: 113, confidence: 1, strategy: "fixture" }), 0);
   const current = runCausalResearch(input(bars), cfg);
-  assert.equal(legacy.trades[0]!.entryPrice, 110); assert.equal(legacy.trades[0]!.exitPrice, 107);
+  assert.equal(legacy.trades[0]!.entryPrice, 110);
+  // Bar 52 OPENS at 90, through the 107 stop: the legacy simulator now fills
+  // at that open (as the research core does) instead of the unreachable stop.
+  assert.equal(legacy.trades[0]!.exitPrice, 90);
   assert.equal(current.partitions[0]!.openPosition?.entryPrice, 90);
   assert.notEqual(current.partitions[0]!.openPosition?.entryTimeMs, Date.parse(legacy.trades[0]!.entryTime));
 });

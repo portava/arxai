@@ -328,7 +328,7 @@
     "test:backtest-evidence:postgres": "node src/lib/backtest/__qa__/runBacktestEvidencePostgres.mjs",
     "test:result-evidence-postgres": "node src/lib/live/__qa__/runResultEvidencePostgres.mjs",
     "test:candlestick-catalogue": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test ../../lib/domain/src/chart-patterns/__qa__/candlestickCatalogue.test.ts",
-    "test:causal-research": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test src/lib/backtest/__qa__/causalResearch.test.ts src/lib/backtest/__qa__/causalResearchV2.test.ts",
+    "test:causal-research": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test src/lib/backtest/__qa__/causalResearch.test.ts src/lib/backtest/__qa__/causalResearchV2.test.ts src/lib/backtest/__qa__/backtestStopGapFill.test.ts",
     "benchmark:causal-research": "node --import tsx src/lib/backtest/__qa__/causalResearch.benchmark.ts",
     "test:research-evidence-postgres": "node src/lib/backtest/__qa__/runResearchEvidencePostgres.mjs",
     "test:broker-quote-availability": "node --import tsx --experimental-test-module-mocks --test --test-concurrency=1 --test-force-exit src/lib/data/chart/__qa__/userBrokerQuoteAvailability.test.ts src/lib/data/chart/__qa__/userBrokerPriceBasis.test.ts",
