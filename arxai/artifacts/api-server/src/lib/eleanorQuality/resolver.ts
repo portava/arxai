@@ -10,7 +10,7 @@
 //   - The locked "at signal" snapshot is never rewritten — only execution /
 //     outcome facts are appended.
 
-import { and, desc, eq, gte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray } from "drizzle-orm";
 import {
   db,
   eleanorSignalOutcomesTable,
@@ -92,7 +92,12 @@ async function findClosedTrade(row: EleanorSignalOutcomeRow) {
     if (t[0] && (t[0].status === "CLOSED_WIN" || t[0].status === "CLOSED_LOSS")) return t[0];
     return null;
   }
-  // Best-effort match: same user + symbol + direction, closed after the signal.
+  // Best-effort match: same user + symbol + direction, entered after the
+  // signal and CLOSED. The closed-status filter lives in the query: ordering
+  // by closedAt DESC put any still-open trade (closedAt NULL sorts first in
+  // Postgres) at the top, so one open trade hid every closed match. The trade
+  // taken on this signal is the FIRST one entered after it, not whichever
+  // closed most recently (possibly days later).
   const dir = (row.direction ?? "").toUpperCase();
   if (dir !== "BUY" && dir !== "SELL") return null;
   const matches = await db.select().from(tradesTable)
@@ -101,12 +106,11 @@ async function findClosedTrade(row: EleanorSignalOutcomeRow) {
       eq(tradesTable.symbol, row.symbol),
       eq(tradesTable.direction, dir),
       gte(tradesTable.createdAt, row.createdAt),
+      inArray(tradesTable.status, ["CLOSED_WIN", "CLOSED_LOSS"]),
     ))
-    .orderBy(desc(tradesTable.closedAt))
+    .orderBy(asc(tradesTable.createdAt), asc(tradesTable.id))
     .limit(1);
-  const t = matches[0];
-  if (t && (t.status === "CLOSED_WIN" || t.status === "CLOSED_LOSS")) return t;
-  return null;
+  return matches[0] ?? null;
 }
 
 /**
