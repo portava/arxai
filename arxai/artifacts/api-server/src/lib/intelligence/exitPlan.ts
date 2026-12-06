@@ -74,11 +74,12 @@ const round = (n: number, places = 5) => {
 };
 const clamp = (n: number, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, Math.round(n)));
 
-function styleCapMinutes(style: string): number {
+// "custom" style uses the user's own max hold time (as the alert engine does).
+function styleCapMinutes(style: string, maxHoldTimeMinutes?: number): number {
   if (style === "scalping") return 30;
   if (style === "intraday") return 240;
   if (style === "swing") return 4320;
-  return 240;
+  return maxHoldTimeMinutes != null && maxHoldTimeMinutes > 0 ? maxHoldTimeMinutes : 240;
 }
 
 export function computeExitPlan(input: ExitPlanInput): ExitPlanOutput {
@@ -142,7 +143,7 @@ export function computeExitPlan(input: ExitPlanInput): ExitPlanOutput {
     const peak = input.peakPnl ?? Math.max(pnl, 0);
     const giveback = scoring.derived.profitGivebackPercent ?? 0;
     const age = input.ageMinutes ?? 0;
-    const cap = styleCapMinutes(prefs.style);
+    const cap = styleCapMinutes(prefs.style, prefs.maxHoldTimeMinutes);
 
     // Base from current P&L sign.
     let score = pnl >= 0 ? 60 : 35;
@@ -180,7 +181,7 @@ export function computeExitPlan(input: ExitPlanInput): ExitPlanOutput {
   // ── Time-based warning ───────────────────────────────────────────────
   let timeWarning: string | null = null;
   if (input.ageMinutes != null) {
-    const cap = styleCapMinutes(prefs.style);
+    const cap = styleCapMinutes(prefs.style, prefs.maxHoldTimeMinutes);
     const r = input.ageMinutes / cap;
     if (r >= 1.5) timeWarning = `Well past your typical ${prefs.style} hold window (${Math.round(input.ageMinutes)}m vs ~${cap}m). Holding longer requires fresh justification.`;
     else if (r >= 1.0) timeWarning = `At the end of your usual ${prefs.style} hold window (${Math.round(input.ageMinutes)}m / ~${cap}m). Momentum should justify holding.`;
@@ -217,7 +218,7 @@ export function computeExitPlan(input: ExitPlanInput): ExitPlanOutput {
     ? `Price closes through ${round(invalidationLevel)} (your stop). The thesis is broken; review close immediately.`
     : "A clean break of your stop level would invalidate the trade — but stop is not set, so this is unmeasured.";
   const continuationTrigger = continuationLevel != null
-    ? `Price holds above ${round(continuationLevel)} for ${input.side === "BUY" ? "BUY" : "SELL"} continuation (1.5R in your favor).`
+    ? `Price holds ${input.side === "BUY" ? "above" : "below"} ${round(continuationLevel)} for ${input.side} continuation (1.5R in your favor).`
     : "Continuation cannot be measured without entry/stop reference.";
 
   return {
