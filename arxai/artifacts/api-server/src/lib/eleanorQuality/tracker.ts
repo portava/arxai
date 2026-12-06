@@ -11,7 +11,7 @@
 //     never be rewritten later.
 
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte } from "drizzle-orm";
+import { and, desc, eq, gte, isNull } from "drizzle-orm";
 import {
   db,
   eleanorSignalOutcomesTable,
@@ -75,6 +75,11 @@ export async function recordSignalOnAppear(
         eq(eleanorSignalOutcomesTable.symbol, input.symbol),
         eq(eleanorSignalOutcomesTable.timeframe, input.timeframe ?? ""),
         eq(eleanorSignalOutcomesTable.decision, input.decision),
+        // Direction is part of the signal: a SELL read inside the window must
+        // not collapse into an earlier BUY row (it would be graded as a BUY).
+        input.direction == null
+          ? isNull(eleanorSignalOutcomesTable.direction)
+          : eq(eleanorSignalOutcomesTable.direction, input.direction),
         gte(eleanorSignalOutcomesTable.createdAt, windowStart),
       ))
       .orderBy(desc(eleanorSignalOutcomesTable.createdAt))
