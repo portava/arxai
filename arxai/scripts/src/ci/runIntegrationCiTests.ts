@@ -329,9 +329,9 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   // Imports @workspace/db via riskGovernor/enforce (no rows read): the Risk
   // Governor broker status bands follow the shared heartbeat policy.
   { pkg: "@workspace/api-server", script: "test:risk-governor-broker-heartbeat" },
-  { pkg: "@workspace/api-server", script: "test:alert-rule-ownership" },
   { pkg: "@workspace/api-server", script: "test:admin-routes-authz-batch2" },
   { pkg: "@workspace/api-server", script: "test:fundbook-first-use-seed" },
+  { pkg: "@workspace/api-server", script: "test:alert-rule-ownership" },
   { pkg: "@workspace/api-server", script: "test:trading-on-by-default" },
   { pkg: "@workspace/api-server", script: "test:platform-switches" },
   { pkg: "@workspace/api-server", script: "test:platform-stop-release" },
