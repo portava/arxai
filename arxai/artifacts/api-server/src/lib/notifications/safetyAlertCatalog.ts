@@ -215,7 +215,8 @@ function clampCooldown(ms: number | undefined, fallback: number): number {
  * the caller should treat this as fire-and-forget for safety telemetry.
  */
 export async function fireSafetyAlert(input: SafetyAlertInput): Promise<NotifyResult> {
-  const entry = CATALOG[input.kind];
+  // Own keys only: "toString" / "__proto__" are not alert kinds.
+  const entry = Object.prototype.hasOwnProperty.call(CATALOG, input.kind) ? CATALOG[input.kind] : undefined;
   const safeUserScope = input.userId == null ? "sys" : `u${input.userId}`;
   if (!entry) {
     // Defensive: unknown kinds become a SYSTEM warning rather than throwing.

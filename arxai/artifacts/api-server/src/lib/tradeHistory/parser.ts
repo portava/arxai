@@ -68,8 +68,9 @@ function safeDate(v: unknown): Date | null {
 
 function normalizeSide(v: unknown): "BUY" | "SELL" | null {
   const s = String(v ?? "").toLowerCase().trim();
-  if (s === "buy" || s === "in" || s === "long" || s === "0") return "BUY";
-  if (s === "sell" || s === "out" || s === "short" || s === "1") return "SELL";
+  // "in" / "out" are MT5 deal DIRECTIONS (entry / exit), not sides.
+  if (s === "buy" || s === "long" || s === "0") return "BUY";
+  if (s === "sell" || s === "short" || s === "1") return "SELL";
   return null;
 }
 
@@ -100,6 +101,31 @@ function calcDuration(open: Date | null, close: Date | null): number | null {
   if (!open || !close) return null;
   const d = Math.round((close.getTime() - open.getTime()) / 1000);
   return d > 0 ? d : null;
+}
+
+/** Split one delimited line, honouring double-quoted fields. */
+function splitRow(line: string, delimiter: string): string[] {
+  const cells: string[] = [];
+  let cur = "";
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (ch === '"') {
+      if (quoted && line[i + 1] === '"') { cur += '"'; i++; } else quoted = !quoted;
+    } else if (ch === delimiter && !quoted) {
+      cells.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+/** "S / L" → "s/l", "Open  Time" → "open time". */
+function normalizeHeader(h: string): string {
+  return h.replace(/"/g, "").trim().toLowerCase().replace(/\s*\/\s*/g, "/").replace(/\s+/g, " ");
 }
 
 // ── MT5 CSV Parser ───────────────────────────────────────────────────────────
@@ -135,16 +161,22 @@ export function parseMT5CSV(csvText: string): ParseResult {
     }
   }
 
-  // Find header row
+  // Find header row. The delimiter that splits it (comma, tab or semicolon,
+  // depending on the terminal's locale) is the one every data row uses.
   let headerRow = -1;
   let headers: string[] = [];
+  let delimiter = ",";
   for (let i = 0; i < Math.min(lines.length, 10); i++) {
-    const cols = lines[i]!.split(/[,\t;]/).map((c) => c.replace(/"/g, "").trim().toLowerCase());
-    if (cols.includes("symbol") && (cols.includes("volume") || cols.includes("lots"))) {
-      headerRow = i;
-      headers = cols;
-      break;
+    for (const d of [",", "\t", ";"]) {
+      const cols = splitRow(lines[i]!, d).map(normalizeHeader);
+      if (cols.includes("symbol") && (cols.includes("volume") || cols.includes("lots"))) {
+        headerRow = i;
+        headers = cols;
+        delimiter = d;
+        break;
+      }
     }
+    if (headerRow !== -1) break;
   }
 
   if (headerRow === -1) {
@@ -161,15 +193,23 @@ export function parseMT5CSV(csvText: string): ParseResult {
     return -1;
   };
 
+  // The column after `first` with the same name (MT5 statements repeat
+  // Time / Price for the close).
+  const second = (name: string, first: number) => (first >= 0 ? headers.indexOf(name, first + 1) : -1);
+
   const iSymbol     = col(["symbol"]);
-  const iType       = col(["type", "direction", "action"]);
+  const iType       = col(["type", "action"]);
+  // MT5 "Deals" exports: Direction in = position opened, out = closed.
+  const iDirection  = col(["direction", "entry"]);
   const iVolume     = col(["volume", "lots", "size"]);
-  const iPrice      = col(["price", "entry", "open price", "open_price"]);
-  const iClosePrice = col(["close price", "close_price", "exit price", "exit_price"]);
+  const iPrice      = col(["price", "open price", "open_price"]);
+  const iClosePriceNamed = col(["close price", "close_price", "exit price", "exit_price"]);
+  const iClosePrice = iClosePriceNamed >= 0 ? iClosePriceNamed : second("price", iPrice);
   const iSL         = col(["s/l", "sl", "stop loss", "stoploss"]);
   const iTP         = col(["t/p", "tp", "take profit", "takeprofit"]);
   const iOpenTime   = col(["time", "open time", "open_time", "opentime", "open"]);
-  const iCloseTime  = col(["close time", "close_time", "closetime", "close"]);
+  const iCloseTimeNamed = col(["close time", "close_time", "closetime", "close"]);
+  const iCloseTime  = iCloseTimeNamed >= 0 ? iCloseTimeNamed : second("time", iOpenTime);
   const iProfit     = col(["profit", "p&l", "pnl"]);
   const iCommission = col(["commission", "comm"]);
   const iSwap       = col(["swap"]);
@@ -184,14 +224,18 @@ export function parseMT5CSV(csvText: string): ParseResult {
     return result;
   }
 
+  // Deals export: entries wait here (per symbol, oldest first) until the exit
+  // deal that closes them, so one round trip becomes ONE trade with the
+  // position's side, entry and exit.
+  const openEntries = new Map<string, Array<{ side: "BUY" | "SELL"; price: number | null; at: Date | null; remaining: number }>>();
+  let reversalDeals = 0;
+
   // Parse data rows
   for (let i = headerRow + 1; i < lines.length; i++) {
     const raw = lines[i]!;
     if (!raw.trim()) continue;
 
-    // Split respecting quoted fields
-    const cells = raw.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
-      .map((c) => c.replace(/^"|"$/g, "").trim());
+    const cells = splitRow(raw, delimiter);
 
     const get = (idx: number) => (idx >= 0 && idx < cells.length ? cells[idx] : null);
 
@@ -205,7 +249,7 @@ export function parseMT5CSV(csvText: string): ParseResult {
     }
 
     const sideRaw = get(iType);
-    const side = normalizeSide(sideRaw);
+    let side = normalizeSide(sideRaw);
     if (!side) {
       // Some MT5 CSVs have "buy", "sell", "balance", "credit" in type column
       // Skip non-trade rows silently
@@ -218,12 +262,39 @@ export function parseMT5CSV(csvText: string): ParseResult {
       continue;
     }
 
-    const entryPrice  = safeFloat(get(iPrice));
-    const exitPrice   = safeFloat(get(iClosePrice));
+    let entryPrice    = safeFloat(get(iPrice));
+    let exitPrice     = safeFloat(get(iClosePrice));
     const sl          = safeFloat(get(iSL));
     const tp          = safeFloat(get(iTP));
-    const openedAt    = safeDate(get(iOpenTime));
-    const closedAt    = safeDate(get(iCloseTime));
+    let openedAt      = safeDate(get(iOpenTime));
+    let closedAt      = safeDate(get(iCloseTime));
+
+    if (iDirection >= 0) {
+      const direction = (get(iDirection) ?? "").toLowerCase().replace(/\s/g, "");
+      if (direction === "in") {
+        const queue = openEntries.get(symbol) ?? [];
+        queue.push({ side, price: entryPrice, at: openedAt, remaining: lotSize });
+        openEntries.set(symbol, queue);
+        continue; // an entry is not a trade until it is closed
+      }
+      if (direction !== "out" && direction !== "in/out" && direction !== "outby") continue;
+      if (direction === "in/out") reversalDeals += 1;
+      // The exit deal trades AGAINST the position: a sell closes a long.
+      side = side === "BUY" ? "SELL" : "BUY";
+      exitPrice = entryPrice;
+      closedAt = openedAt;
+      entryPrice = null;
+      openedAt = null;
+      const queue = openEntries.get(symbol) ?? [];
+      const k = queue.findIndex((e) => e.side === side);
+      if (k >= 0) {
+        const entry = queue[k]!;
+        entryPrice = entry.price;
+        openedAt = entry.at;
+        entry.remaining -= lotSize;
+        if (entry.remaining <= 1e-9) queue.splice(k, 1);
+      }
+    }
     const grossPnl    = safeFloat(get(iProfit));
     const commission  = safeFloat(get(iCommission));
     const swap        = safeFloat(get(iSwap));
@@ -268,6 +339,10 @@ export function parseMT5CSV(csvText: string): ParseResult {
       closeType: detectCloseType(exitPrice, sl, tp, side, comment),
       flagReasons,
     });
+  }
+
+  if (reversalDeals > 0) {
+    result.warnings.push(`${reversalDeals} reversal (in/out) deals: only the closing part is imported.`);
   }
 
   if (result.trades.length === 0) {
@@ -353,8 +428,8 @@ export function parseMT5HTML(html: string): ParseResult {
 
   // Re-use CSV parser logic with detected headers
   const csvText = [
-    headers.join(","),
-    ...parsedRows.slice(headerIdx + 1).map((r) => r.map((c) => `"${c}"`).join(",")),
+    headers.map((h) => `"${h.replace(/"/g, '""')}"`).join(","),
+    ...parsedRows.slice(headerIdx + 1).map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(",")),
   ].join("\n");
 
   const csvResult = parseMT5CSV(csvText);

@@ -100,11 +100,16 @@ export function simulateBacktest(
     if (openTrade) {
       let exitPrice: number | null = null;
       let result: BacktestSimTrade["result"] | null = null;
+      // Same fill rule as the research core: a bar that OPENS through the stop
+      // fills at that open (the stop cannot be honoured inside a gap), a
+      // dual-touch bar chooses the stop, and a favourable target gap gets no
+      // improvement. Filling a gapped stop at the stop price overstated every
+      // result that crossed a gap.
       if (openTrade.direction === "BUY") {
-        if (bar.low <= openTrade.stopLoss)        { exitPrice = openTrade.stopLoss;   result = "LOSS"; }
+        if (bar.low <= openTrade.stopLoss)        { exitPrice = Math.min(openTrade.stopLoss, bar.open); result = "LOSS"; }
         else if (bar.high >= openTrade.takeProfit){ exitPrice = openTrade.takeProfit; result = "WIN"; }
       } else {
-        if (bar.high >= openTrade.stopLoss)       { exitPrice = openTrade.stopLoss;   result = "LOSS"; }
+        if (bar.high >= openTrade.stopLoss)       { exitPrice = Math.max(openTrade.stopLoss, bar.open); result = "LOSS"; }
         else if (bar.low  <= openTrade.takeProfit){ exitPrice = openTrade.takeProfit; result = "WIN"; }
       }
       if (exitPrice != null && result != null) {

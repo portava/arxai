@@ -5,7 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import { db, dataImportsTable, importedCandlesTable, dataImportLogsTable, replayScenariosTable } from "@workspace/db";
-import { eq, desc } from "drizzle-orm";
+import { and, eq, desc } from "drizzle-orm";
 import { validateAndNormalize, type ValidationResult } from "./validate.js";
 
 export type ImportSource = "CSV" | "JSON" | "MANUAL" | "DEMO";
@@ -130,15 +130,41 @@ export async function createReplayScenarioFromImport(importId: string, opts: { t
 }
 
 // Build KK ↔ Build DD bridge. Read-only: returns imported candles annotated as fallback.
+//
+// Only candles of THIS symbol/timeframe from imports that completed clean
+// (status IMPORTED, data quality not REJECTED) — the same rule the import list
+// reports as `canUseAsDDFallback`. Filtering happens in SQL before the limit:
+// limiting first across every symbol let a later import of another market
+// crowd this one out. Returned oldest-first; when two imports cover the same
+// candle time, the newest import's candle is kept.
 export async function readImportedFallback(symbol: string, timeframe: string, limit = 200) {
-  const rows = await db.select().from(importedCandlesTable)
-    .orderBy(desc(importedCandlesTable.time))
-    .limit(limit);
-  const filtered = rows.filter(r => r.symbol === symbol && r.timeframe === timeframe);
-  return filtered.map(r => ({
-    t: r.time.getTime(), o: r.open, h: r.high, l: r.low, c: r.close, v: r.volume ?? 0,
-    source: "IMPORTED", liveQuote: false,
-  }));
+  const rows = await db.select({
+    time: importedCandlesTable.time, open: importedCandlesTable.open, high: importedCandlesTable.high,
+    low: importedCandlesTable.low, close: importedCandlesTable.close, volume: importedCandlesTable.volume,
+    quality: dataImportsTable.dataQuality,
+  })
+    .from(importedCandlesTable)
+    .innerJoin(dataImportsTable, eq(dataImportsTable.importId, importedCandlesTable.importId))
+    .where(and(
+      eq(importedCandlesTable.symbol, symbol),
+      eq(importedCandlesTable.timeframe, timeframe),
+      eq(dataImportsTable.status, "IMPORTED"),
+    ))
+    .orderBy(desc(importedCandlesTable.time), desc(dataImportsTable.id))
+    .limit(limit * 4);
+  const byTime = new Map<number, (typeof rows)[number]>();
+  for (const r of rows) {
+    if ((r.quality as { status?: string } | null)?.status === "REJECTED") continue;
+    const t = r.time.getTime();
+    if (!byTime.has(t)) byTime.set(t, r);
+    if (byTime.size >= limit) break;
+  }
+  return [...byTime.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([t, r]) => ({
+      t, o: r.open, h: r.high, l: r.low, c: r.close, v: r.volume ?? 0,
+      source: "IMPORTED", liveQuote: false,
+    }));
 }
 
 // Synthetic demo helper.

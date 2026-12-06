@@ -71,12 +71,14 @@ export interface IntegrationLaneTest {
 // lane can never silently drift apart.
 export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   { pkg: "@workspace/api-server", script: "test:investor-research" },
+  { pkg: "@workspace/api-server", script: "test:kill-switch-cooldown-db" },
   { pkg: "@workspace/api-server", script: "test:forecast-integrity" },
   // Structural receipt persistence must run against an explicitly named local
   // disposable DB. Set ARX_STRUCTURAL_TEST_DATABASE_URL as well as DATABASE_URL;
   // the test refuses to skip in CI/release when this dedicated URL is missing.
   { pkg: "@workspace/api-server", script: "test:structural-db" },
   { pkg: "@workspace/api-server", script: "test:structural-grader" },
+  { pkg: "@workspace/api-server", script: "test:data-import-fallback-db" },
   // @workspace/scripts — DB-backed / in-process-app safety + contract tests.
   // Session 2 Phase 6 — the Black Box. Needs a real Postgres: row_hash is
   // computed by pgcrypto's digest() inside the database, which has no offline
@@ -156,6 +158,7 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   // whatever master other lane tests left exposure on, so its "succeeds under
   // cap" probe no longer depends on lane ordering.
   { pkg: "@workspace/scripts", script: "test:one-click-concurrency" },
+  { pkg: "@workspace/api-server", script: "test:routes-sweep-batch3" },
   // @workspace/api-server — DB-backed node:test safety + contract tests.
   // Own disposable cluster: ignores inherited DATABASE_URL, disables TCP,
   // removes fixtures on completion. Requires initdb/pg_ctl/createdb on PATH
@@ -323,13 +326,19 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   { pkg: "@workspace/api-server", script: "test:broker-hub-state-sources" },
   // Owner decision 16: account snapshot reads with tenant/account isolation.
   { pkg: "@workspace/api-server", script: "test:broker-hub-account-snapshot-db" },
+  { pkg: "@workspace/api-server", script: "test:coach-win-rate-basis" },
   // Imports @workspace/db (reads injected; no rows touched): admin EA-health
   // update preview reads the same gate inputs as GET /mt5/update-check.
   { pkg: "@workspace/api-server", script: "test:ea-update-gate-inputs" },
   // Imports @workspace/db via riskGovernor/enforce (no rows read): the Risk
   // Governor broker status bands follow the shared heartbeat policy.
   { pkg: "@workspace/api-server", script: "test:risk-governor-broker-heartbeat" },
+  { pkg: "@workspace/api-server", script: "test:admin-routes-authz-batch2" },
+  { pkg: "@workspace/api-server", script: "test:fundbook-first-use-seed" },
   { pkg: "@workspace/api-server", script: "test:alert-rule-ownership" },
+  { pkg: "@workspace/api-server", script: "test:notification-preferences-safety" },
+  { pkg: "@workspace/api-server", script: "test:protective-close-store" },
+  { pkg: "@workspace/api-server", script: "test:notification-delivery" },
   { pkg: "@workspace/api-server", script: "test:admin-step-up-reauth-claim" },
   { pkg: "@workspace/api-server", script: "test:trading-on-by-default" },
   { pkg: "@workspace/api-server", script: "test:platform-switches" },

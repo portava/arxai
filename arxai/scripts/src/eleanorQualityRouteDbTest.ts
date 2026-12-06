@@ -135,6 +135,22 @@ export async function run(): Promise<CiTestResultLike> {
     });
     check("record: idempotent on scannerSignalId", recordedAgain.outcomeId === recorded.outcomeId);
 
+    // 1b. Window dedupe (no scannerSignalId) keeps opposite directions apart:
+    //     a SELL read right after a BUY read is a different signal.
+    {
+      const buyRead = await recordSignalOnAppear({
+        userId: user.id, symbol: "NZDUSD", timeframe: "M15", direction: "BUY", decision: "approve",
+      });
+      const buyAgain = await recordSignalOnAppear({
+        userId: user.id, symbol: "NZDUSD", timeframe: "M15", direction: "BUY", decision: "approve",
+      });
+      const sellRead = await recordSignalOnAppear({
+        userId: user.id, symbol: "NZDUSD", timeframe: "M15", direction: "SELL", decision: "approve",
+      });
+      check("record: same-direction re-read inside the window dedupes", buyAgain.outcomeId === buyRead.outcomeId);
+      check("record: opposite direction inside the window is its own row", sellRead.outcomeId !== buyRead.outcomeId && sellRead.direction === "SELL");
+    }
+
     // 2. FAIL-CLOSED — a no-trade/NONE row has no closed trade and no observable
     //    move (entryPrice null short-circuits candle reads → no network), so the
     //    resolver must leave it PENDING. Elapsed time alone never grades.
@@ -173,6 +189,39 @@ export async function run(): Promise<CiTestResultLike> {
     check("resolve(real): userEntered set true on a real entry", graded.row.userEntered === true);
     const gradedReview = await generateSelfReview(graded.row);
     check("resolve(real): a self-review is generated from the resolved row", gradedReview != null);
+
+    // 2c. AN OPEN TRADE MUST NOT HIDE THE CLOSED MATCH ------------------------
+    //    The trade entered on the signal closed as a WIN; a later trade on the
+    //    same symbol/direction is still OPEN (closedAt NULL), and an even later
+    //    one closed as a LOSS. The resolver must grade from the FIRST closed
+    //    trade entered after the signal — not stay PENDING because the open
+    //    trade sorted first, and not take the most recently closed one.
+    {
+      const sigRow = await recordSignalOnAppear({
+        userId: user.id, symbol: "AUDUSD", timeframe: "M5", direction: "BUY",
+        decision: "approve", entryPrice: null, scannerSignalId: `${TAG}_sig4`,
+      });
+      const t0 = sigRow.createdAt.getTime();
+      const tradeBase = {
+        userId: user.id, symbol: "AUDUSD", direction: "BUY", lot: 0.1,
+        entryPrice: 0.6500, stopLoss: 0.6450, takeProfit: 0.6600,
+        strategy: "test", confidence: 70, mode: "DEMO", pnlStatus: "COMPUTED",
+      } as const;
+      const [first] = await db.insert(tradesTable).values({
+        ...tradeBase, status: "CLOSED_WIN", pnl: 100,
+        createdAt: new Date(t0 + 1_000), closedAt: new Date(t0 + 60_000),
+      }).returning();
+      await db.insert(tradesTable).values({
+        ...tradeBase, status: "OPEN", createdAt: new Date(t0 + 120_000), closedAt: null,
+      });
+      await db.insert(tradesTable).values({
+        ...tradeBase, status: "CLOSED_LOSS", pnl: -50,
+        createdAt: new Date(t0 + 180_000), closedAt: new Date(t0 + 240_000),
+      });
+      const r = await resolveOutcomeRow(sigRow);
+      check("resolve: an open later trade does not hide the closed match", r.changed === true);
+      check("resolve: grades from the first closed trade entered after the signal", r.row.tradeId === first!.id && r.row.outcomeStatus === "WIN");
+    }
 
     // 3. RESOLVED STORAGE + SELF-REVIEW — append real evidence to the recorded
     //    row (this mirrors what the resolver/execution path persists once a
