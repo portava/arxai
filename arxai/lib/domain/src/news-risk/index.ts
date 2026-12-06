@@ -169,21 +169,35 @@ export function scoreNewsRisk(args: {
     || (e.affectedSymbols ? e.affectedSymbols.includes(symbol) : false)
   );
 
-  // Pick the most-impactful event in the look-ahead window. For ties,
-  // prefer the soonest. We look at +/- 120 min so recent-past events still
-  // surface as "just released" warnings.
+  // Pick the event whose OWN window gives the most severe label; ties go to
+  // the more impactful event, then the nearer one. Picking the most impactful
+  // event first let a HIGH release 20m ago (outside its window → CLEAR) hide
+  // a HIGH release 45m ahead (HIGH_RISK), and a HIGH release 10h out hide a
+  // MEDIUM release 5m ahead (CAUTION). We look at +/- 120 min so recent-past
+  // events still surface as "just released" warnings.
   const WINDOW_MIN = 120;
-  let chosen: { event: EconomicEventInput; deltaMin: number } | null = null;
+  const impactRank = (lvl: ImpactLevel) => ({ LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 }[lvl]);
+  const labelRank = (e: EconomicEventInput, deltaMin: number): number => {
+    // Every CRITICAL event in range blocks (release window or hold); on a tie
+    // the impact rank keeps it ahead of a HIGH release window, as before.
+    if (e.impactLevel === "CRITICAL") return 5;
+    if (e.impactLevel === "HIGH" && deltaMin >= -15 && deltaMin <= 15) return 5;
+    if (e.impactLevel === "HIGH" && deltaMin > 15 && deltaMin <= 60) return 3;
+    if (e.impactLevel === "MEDIUM" && deltaMin >= -10 && deltaMin <= 30) return 2;
+    if (e.volatilityFlag) return 2;
+    return 1;
+  };
+  let chosen: { event: EconomicEventInput; deltaMin: number; rank: number } | null = null;
   for (const e of relevant) {
     const deltaMin = (new Date(e.eventTimeIso).getTime() - now) / 60000;
     if (deltaMin < -WINDOW_MIN || deltaMin > 24 * 60) continue;
-    if (!chosen) { chosen = { event: e, deltaMin }; continue; }
-    const impactRank = (lvl: ImpactLevel) => ({ LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 }[lvl]);
-    const cur = chosen.event;
-    if (impactRank(e.impactLevel) > impactRank(cur.impactLevel)
-        || (impactRank(e.impactLevel) === impactRank(cur.impactLevel)
+    const rank = labelRank(e, deltaMin);
+    if (!chosen
+        || rank > chosen.rank
+        || (rank === chosen.rank && impactRank(e.impactLevel) > impactRank(chosen.event.impactLevel))
+        || (rank === chosen.rank && impactRank(e.impactLevel) === impactRank(chosen.event.impactLevel)
             && Math.abs(deltaMin) < Math.abs(chosen.deltaMin))) {
-      chosen = { event: e, deltaMin };
+      chosen = { event: e, deltaMin, rank };
     }
   }
 

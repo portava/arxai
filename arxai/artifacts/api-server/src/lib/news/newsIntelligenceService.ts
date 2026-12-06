@@ -14,6 +14,7 @@ import type { NewsItem } from "../assistant/marketProvider.js";
 import type { EconomicEvent } from "./calendar/economicEvents.js";
 import { scoreNewsRisk, type NewsRisk } from "./calendar/newsRiskScorer.js";
 import { getEconomicCalendar } from "./economicCalendarProvider.js";
+import { isDateOnlyCalendarTime } from "./calendar/releaseSchedule.js";
 import {
   buildRadarEvents,
   escalateNewsRiskLevel,
@@ -130,7 +131,11 @@ function summarizeUpcoming(e: EconomicEvent, minutesUntil: number): UpcomingEven
 // forecast / actual / previous values — those stay null unless a real provider
 // supplies them — so the news-risk score is driven only by genuine scheduled
 // events, never a built-in mock schedule.
-function rawToEconomicEvent(e: RawCalendarEvent): EconomicEvent {
+//
+// A FRED release with no published clock time arrives as a midnight-UTC date
+// sentinel. It is marked date-precision so the scorer never counts down to
+// midnight as if the release were due then.
+function rawToEconomicEvent(e: RawCalendarEvent, provider: string): EconomicEvent {
   return {
     id: e.id,
     title: e.title,
@@ -143,6 +148,7 @@ function rawToEconomicEvent(e: RawCalendarEvent): EconomicEvent {
     eventTime: e.eventTimeIso,
     affectedMarkets: e.affectedMarkets,
     source: "economic_calendar",
+    timePrecision: isDateOnlyCalendarTime(provider, e.eventTimeIso) ? "date" : "exact",
   };
 }
 
@@ -227,7 +233,7 @@ export async function getNewsIntelligence(
   // disconnected calendar or a synthetic instrument yields no events → "none".
   const scorableEvents: EconomicEvent[] =
     calendar.connected && !synthetic
-      ? calendar.events.map(rawToEconomicEvent)
+      ? calendar.events.map((e) => rawToEconomicEvent(e, calendar.provider))
       : [];
   const newsRisk = scoreNewsRisk(symbol, scorableEvents);
 

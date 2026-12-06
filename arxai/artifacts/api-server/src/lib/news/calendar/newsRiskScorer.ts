@@ -64,6 +64,19 @@ export function newsRiskUnavailable(symbol: string, reason: string): NewsRisk {
  * Callers with no provider must use `newsRiskUnavailable` (or the
  * newsRiskResolver) instead.
  */
+const RISK_RANK: Record<NewsRisk["riskLevel"], number> = { none: 0, low: 1, medium: 2, high: 3 };
+
+/** The verdict one event alone implies, `m` minutes from now (negative = past). */
+function verdictFor(impact: EconomicEvent["impact"], m: number): { riskLevel: NewsRisk["riskLevel"]; blockTrading: boolean } {
+  if (impact === "high") {
+    if (m >= -15 && m <= 30) return { riskLevel: "high", blockTrading: true };
+    if (m <= 90) return { riskLevel: "medium", blockTrading: false };
+  } else if (impact === "medium") {
+    if (m >= -5 && m <= 10) return { riskLevel: "medium", blockTrading: true };
+  }
+  return { riskLevel: "low", blockTrading: false };
+}
+
 export function scoreNewsRisk(symbol: string, events: EconomicEvent[]): NewsRisk {
   if (SYNTHETIC.has(symbol)) {
     return {
@@ -87,16 +100,31 @@ export function scoreNewsRisk(symbol: string, events: EconomicEvent[]): NewsRisk
   const relevant = events.filter((e) =>
     currencies.includes(e.currency) || e.affectedMarkets.includes(symbol),
   );
+
+  // Judge EVERY relevant event and keep the most severe verdict. Picking the
+  // nearest event first let a LOW event 2m away hide a HIGH release 10m away
+  // (no block, "proceed with caution"). Ties keep the nearest event, so the
+  // reported countdown is unchanged whenever severity does not differ.
   let nearest: EconomicEvent | null = null;
   let nearestMinutes = Infinity;
+  let riskLevel: NewsRisk["riskLevel"] = "none";
+  let blockTrading = false;
   for (const e of relevant) {
     // A date-only event has no release time: its midnight sentinel is not a
     // time to count down to, so it never drives a minutes-to-event verdict.
     if (e.timePrecision === "date") continue;
     const diff = (new Date(e.eventTime).getTime() - now) / 60000;
-    if (diff > -15 && Math.abs(diff) < Math.abs(nearestMinutes)) {
+    if (!(diff > -15)) continue;
+    const v = verdictFor(e.impact, diff);
+    const better = nearest === null
+      || Number(v.blockTrading) > Number(blockTrading)
+      || (v.blockTrading === blockTrading && RISK_RANK[v.riskLevel] > RISK_RANK[riskLevel])
+      || (v.blockTrading === blockTrading && v.riskLevel === riskLevel && Math.abs(diff) < Math.abs(nearestMinutes));
+    if (better) {
       nearest = e;
       nearestMinutes = diff;
+      riskLevel = v.riskLevel;
+      blockTrading = v.blockTrading;
     }
   }
 
@@ -114,16 +142,6 @@ export function scoreNewsRisk(symbol: string, events: EconomicEvent[]): NewsRisk
   }
 
   const m = nearestMinutes;
-  let riskLevel: NewsRisk["riskLevel"] = "low";
-  let blockTrading = false;
-  if (nearest.impact === "high") {
-    if (m >= -15 && m <= 30) { blockTrading = true; riskLevel = "high"; }
-    else if (m <= 90)        { riskLevel = "medium"; }
-  } else if (nearest.impact === "medium") {
-    if (m >= -5 && m <= 10) { blockTrading = true; riskLevel = "medium"; }
-    else if (m <= 30)       { riskLevel = "low"; }
-  }
-
   return {
     symbol,
     riskLevel,
