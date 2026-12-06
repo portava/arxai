@@ -194,6 +194,7 @@
     "test:broker-hub-mt5-state": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/brokerHub/__qa__/mt5StateReader.test.ts",
     "test:broker-hub-state-sources": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/brokerHub/__qa__/brokerStateSources.test.ts",
     "test:ea-update-gate-inputs": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/mt5/__qa__/eaUpdateGateInputs.test.ts",
+    "test:notification-preferences-safety": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/notifications/__qa__/preferencesSafety.test.ts",
     "test:alert-rule-ownership": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/alerts/__qa__/ruleEngineOwnership.test.ts",
     "test:trading-on-by-default": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/safety/__qa__/tradingOnByDefault.test.ts",
     "test:audit-gaps-r3-20261104": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --experimental-test-module-mocks --test --test-force-exit --test-concurrency=1 src/lib/riskGovernor/__qa__/executionPriceSource.test.ts src/lib/bridgeV2/__qa__/candleBrokerClockEvidence.test.ts",
