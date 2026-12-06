@@ -77,6 +77,7 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   // the test refuses to skip in CI/release when this dedicated URL is missing.
   { pkg: "@workspace/api-server", script: "test:structural-db" },
   { pkg: "@workspace/api-server", script: "test:structural-grader" },
+  { pkg: "@workspace/api-server", script: "test:data-import-fallback-db" },
   // @workspace/scripts — DB-backed / in-process-app safety + contract tests.
   // Session 2 Phase 6 — the Black Box. Needs a real Postgres: row_hash is
   // computed by pgcrypto's digest() inside the database, which has no offline
