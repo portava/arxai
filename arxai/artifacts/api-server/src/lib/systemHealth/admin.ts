@@ -62,6 +62,14 @@ async function proxyPost(path: string, body: unknown = {}): Promise<{ status: nu
   } catch (err) { return { status: 0, body: { error: String(err).slice(0, 120) } }; }
 }
 
+const proxyOk = (r: { status: number }) => r.status >= 200 && r.status < 300;
+
+// Where a working trading stop lives: the internal route EMERGENCY_WATCH_ONLY
+// calls (/api/risk-governor/emergency-pause) does not exist, and the config
+// flags it set are read by nothing, so this action cannot pause trading.
+export const REAL_EMERGENCY_STOP =
+  "Use the platform kill switch (POST /api/admin/trading/emergency-kill, the Trading Controls emergency kill) to stop trading.";
+
 export interface AdminActionRequest {
   action: string;
   reason?: string;
@@ -139,6 +147,16 @@ export async function performAdminAction(req: AdminActionRequest): Promise<Admin
   let result: Record<string, unknown> = {};
   let status: AdminActionResult["status"] = "COMPLETED";
   let severity: AdminActionResult["severity"] = "INFO";
+  // A proxied action only completed if its internal call returned 2xx. A
+  // 0 (unreachable), 401/403 (the proxy carries no session) or 404 means the
+  // action did not happen and must not be reported COMPLETED.
+  const failIfProxyFailed = (r: { status: number; body: unknown }, path: string, sev: AdminActionResult["severity"] = "WARNING") => {
+    if (proxyOk(r)) return false;
+    status = "FAILED";
+    if (sev === "HIGH" || severity === "INFO" || severity === "WARNING") severity = sev;
+    result = { ...result, error: `internal call ${path} returned ${r.status === 0 ? "no response" : `HTTP ${r.status}`}; the action did not take effect` };
+    return true;
+  };
   try {
     switch (action as AllowedAction) {
       case "RUN_FULL_HEALTH_CHECK": {
@@ -153,20 +171,27 @@ export async function performAdminAction(req: AdminActionRequest): Promise<Admin
       }
       case "STOP_PAPER_AUTOPILOT": {
         const r = await proxyPost("/api/paper-autopilot/stop", { reason: req.reason ?? "MM admin stop" });
-        await patchConfig({ paperAutopilotEnabled: false });
         result = { proxyStatus: r.status, response: r.body };
+        if (failIfProxyFailed(r, "/api/paper-autopilot/stop")) break;
+        await patchConfig({ paperAutopilotEnabled: false });
         break;
       }
       case "PAUSE_PAPER_AUTOPILOT": {
         const r = await proxyPost("/api/paper-autopilot/pause", { reason: req.reason ?? "MM admin pause" });
         result = { proxyStatus: r.status, response: r.body };
+        failIfProxyFailed(r, "/api/paper-autopilot/pause");
         break;
       }
       case "EMERGENCY_WATCH_ONLY": {
         const r = await proxyPost("/api/risk-governor/emergency-pause", { reason: req.reason ?? "MM emergency WATCH_ONLY" });
-        await patchConfig({ paperAutopilotEnabled: false, currentSafetyLock: "EMERGENCY_WATCH_ONLY" });
         severity = "HIGH";
-        result = { proxyStatus: r.status, response: r.body, mode: "WATCH_ONLY", liveTradingStatus: "DISABLED" };
+        result = { proxyStatus: r.status, response: r.body, liveTradingStatus: "DISABLED" };
+        if (failIfProxyFailed(r, "/api/risk-governor/emergency-pause", "HIGH")) {
+          result = { ...result, tradingPaused: false, whatToDo: REAL_EMERGENCY_STOP };
+          break;
+        }
+        await patchConfig({ paperAutopilotEnabled: false, currentSafetyLock: "EMERGENCY_WATCH_ONLY" });
+        result = { ...result, mode: "WATCH_ONLY" };
         break;
       }
       case "ACKNOWLEDGE_CRITICAL_NOTIFICATION": {
@@ -174,31 +199,37 @@ export async function performAdminAction(req: AdminActionRequest): Promise<Admin
         if (!id) { status = "FAILED"; severity = "WARNING"; result = { error: "notificationId required" }; break; }
         const r = await proxyPost(`/api/notifications/${encodeURIComponent(id)}/acknowledge`);
         result = { notificationId: id, proxyStatus: r.status, response: r.body };
+        failIfProxyFailed(r, "/api/notifications/:id/acknowledge");
         break;
       }
       case "REBUILD_PERFORMANCE": {
         const r = await proxyPost("/api/performance/ai-command-center/rebuild", req.payload ?? {});
         result = { proxyStatus: r.status, response: r.body };
+        failIfProxyFailed(r, "/api/performance/ai-command-center/rebuild");
         break;
       }
       case "REGENERATE_TRADER_COACH_REPORT": {
         const r = await proxyPost("/api/trader-coach/generate", req.payload ?? {});
         result = { proxyStatus: r.status, response: r.body };
+        failIfProxyFailed(r, "/api/trader-coach/generate");
         break;
       }
       case "GENERATE_NOTIFICATION_DIGEST": {
         const r = await proxyPost("/api/notifications/digest/generate", { rangeHours: Number(req.payload?.["rangeHours"] ?? 24) });
         result = { proxyStatus: r.status, response: r.body };
+        failIfProxyFailed(r, "/api/notifications/digest/generate");
         break;
       }
       case "RUN_REPLAY_DEMO": {
         const r = await proxyPost("/api/replay/demo", req.payload ?? {});
         result = { proxyStatus: r.status, response: r.body };
+        failIfProxyFailed(r, "/api/replay/demo");
         break;
       }
       case "RUN_DATA_IMPORT_DEMO": {
         const r = await proxyPost("/api/data-import/demo", req.payload ?? {});
         result = { proxyStatus: r.status, response: r.body };
+        failIfProxyFailed(r, "/api/data-import/demo");
         break;
       }
       case "CLEAR_DEMO_DATA": {
@@ -219,6 +250,7 @@ export async function performAdminAction(req: AdminActionRequest): Promise<Admin
       case "UPDATE_NOTIFICATION_PREFERENCES": {
         const r = await proxyPost("/api/notifications/preferences", req.payload ?? {});
         result = { proxyStatus: r.status, response: r.body, note: "critical_alerts_always_on and safety_alerts_enabled remain hard-locked" };
+        failIfProxyFailed(r, "/api/notifications/preferences");
         break;
       }
       case "UPDATE_PAPER_AUTOPILOT_SETTINGS": {
@@ -242,6 +274,7 @@ export async function performAdminAction(req: AdminActionRequest): Promise<Admin
         }
         const r = await proxyPost("/api/paper-autopilot/config", payload);
         result = { proxyStatus: r.status, response: r.body };
+        failIfProxyFailed(r, "/api/paper-autopilot/config");
         break;
       }
     }
