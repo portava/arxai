@@ -135,6 +135,7 @@
     "test:assistant-settings-route": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/assistantSettingsRoute.test.ts",
     "test:broker-readonly-route": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/brokerReadOnlyRoute.test.ts",
     "test:behavior-ownership-route": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/behaviorOwnershipRoute.test.ts",
+    "test:routes-sweep-batch3": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/routesSweepBatch3.test.ts",
     "test:position-guardian-assess": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/positionGuardian/__qa__/assess.test.ts",
     "test:position-ledger": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/positions/__qa__/ledger.test.ts",
     "test:open-position-view": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/positions/__qa__/openPositions.test.ts",
