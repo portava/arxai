@@ -38,6 +38,7 @@
     "test:live-activation-gate": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/live/__qa__/liveExecutionActivationGate.test.ts",
     "test:allocation-gate": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/live/__qa__/allocationGate.test.ts",
     "test:emergency-kill-switch-gate": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/live/__qa__/emergencyKillSwitchPreGate.test.ts",
+    "test:kill-switch-cooldown-db": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/selfTrade/__qa__/killSwitchCooldownScope.test.ts",
     "test:market-brain-honest-refusal": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/brain/__qa__/marketBrainHonestRefusal.test.ts",
     "test:paper-intelligence-real-bars": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/__qa__/paperIntelligenceRealBars.test.ts",
     "test:synthetic-candle-fence": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/__qa__/syntheticCandleFence.test.ts",
