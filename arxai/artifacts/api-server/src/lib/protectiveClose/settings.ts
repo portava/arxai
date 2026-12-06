@@ -102,18 +102,15 @@ export async function upsertSettings(userId: number, patch: SettingsPatch): Prom
   // Opt-in / opt-out audit timestamps.
   let optInAt: Date | null = current.optInAt ? new Date(current.optInAt) : null;
   let optOutAt: Date | null = current.optOutAt ? new Date(current.optOutAt) : null;
-  if (typeof patch.enabled === "boolean") {
-    if (patch.enabled && !current.enabled) optInAt = now;
-    if (!patch.enabled && current.enabled) optOutAt = now;
-  }
-
-  // Re-enabling clears the kill switch. Disabling does NOT clear the kill
-  // switch (it must be cleared explicitly by `clearKillSwitch`).
-  const nextEnabled = patch.enabled ?? current.enabled;
+  // The kill switch keeps it off until `clearKillSwitch`; enabling while it
+  // is engaged changes nothing and records no opt-in.
+  const nextEnabled = (patch.enabled ?? current.enabled) && !current.killSwitchEngaged;
+  if (nextEnabled && !current.enabled) optInAt = now;
+  if (!nextEnabled && current.enabled) optOutAt = now;
 
   const values = {
     userId,
-    enabled: nextEnabled && !current.killSwitchEngaged,
+    enabled: nextEnabled,
     inactivityThresholdMin: patch.inactivityThresholdMin ?? current.inactivityThresholdMin,
     mode: patch.mode ?? current.mode,
     closeType: patch.closeType ?? current.closeType,
