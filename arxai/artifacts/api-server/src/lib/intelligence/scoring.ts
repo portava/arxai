@@ -70,12 +70,17 @@ export type ScoringOutput = {
 
 const clamp = (n: number, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, Math.round(n)));
 
-function pipsFor(symbol: string | undefined, priceDelta: number): number {
-  // Very rough pip sizing — JPY pairs 0.01, others 0.0001. Falls back to delta*1.
-  const s = (symbol ?? "").toUpperCase();
-  if (s.includes("JPY")) return priceDelta / 0.01;
-  if (s.length === 6) return priceDelta / 0.0001;
-  return priceDelta;
+// Fiat codes a 6-letter FX pair is built from. Metals (XAU, XAG), crypto and
+// indices are not FX pairs: sizing them at 0.0001 inflated gold moves 100×.
+const FIAT = new Set(["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD", "SEK", "NOK", "DKK", "SGD", "HKD", "ZAR", "MXN", "TRY", "PLN", "CNH", "HUF", "CZK"]);
+
+export function pipsFor(symbol: string | undefined, priceDelta: number): number {
+  // FX pairs only: JPY-quoted 0.01, others 0.0001 (broker suffixes such as
+  // "EURUSD.m" are ignored). Everything else falls back to the price delta.
+  const pair = (symbol ?? "").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 6);
+  const isFx = pair.length === 6 && FIAT.has(pair.slice(0, 3)) && FIAT.has(pair.slice(3));
+  if (!isFx) return priceDelta;
+  return pair.slice(3) === "JPY" ? priceDelta / 0.01 : priceDelta / 0.0001;
 }
 
 export function computeTradeIntelligence(
