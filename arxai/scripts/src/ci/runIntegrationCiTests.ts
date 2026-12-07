@@ -337,6 +337,7 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   { pkg: "@workspace/api-server", script: "test:fundbook-first-use-seed" },
   { pkg: "@workspace/api-server", script: "test:alert-rule-ownership" },
   { pkg: "@workspace/api-server", script: "test:notification-preferences-safety" },
+  { pkg: "@workspace/api-server", script: "test:protective-close-store" },
   { pkg: "@workspace/api-server", script: "test:trading-on-by-default" },
   { pkg: "@workspace/api-server", script: "test:platform-switches" },
   { pkg: "@workspace/api-server", script: "test:platform-stop-release" },

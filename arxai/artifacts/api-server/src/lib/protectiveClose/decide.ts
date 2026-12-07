@@ -106,7 +106,9 @@ export function decideProtectiveAction(input: DecisionInput): DecisionOutput {
   // Rule: if user is active → no auto-close; recommend / alert.
   if (!userOptedIn) return alertOnly(base, "user not opted in to protective auto-close");
   if (!input.bridgeConnected) return alertOnly(base, "MT5 bridge disconnected — alert only");
-  if (reversal.dataStatus === "INSUFFICIENT" || reversal.dataStatus === "INCOMPLETE") return alertOnly(base, `data status ${reversal.dataStatus}; cannot auto-act`);
+  // Only LIVE data may drive an action: a DELAYED exit plan (older than five
+  // minutes) or a disconnected bridge is stale, and stale → alert only.
+  if (reversal.dataStatus !== "LIVE") return alertOnly(base, `data status ${reversal.dataStatus}; cannot auto-act`);
   // NOTE: activity.status === "UNKNOWN" handled earlier as a hard
   // pre-cooldown gate (see above). At this point status is ACTIVE or INACTIVE.
   if (settings.mode === "ALERT_ONLY") return alertOnly(base, "user mode is ALERT_ONLY");
@@ -120,6 +122,12 @@ export function decideProtectiveAction(input: DecisionInput): DecisionOutput {
   // Multi-signal requirement.
   if (settings.requireMultiSignal && reversal.strongCount + reversal.moderateCount < 2) {
     return alertOnly(base, "fewer than 2 confirming reversal signals");
+  }
+
+  // TIGHTEN is a stop change, not a close: this engine never closes for it
+  // (before: a 0% "partial close" recommendation / auto-close draft).
+  if (settings.closeType === "TIGHTEN") {
+    return { ...alertOnly(base, "close type TIGHTEN: tighten the stop; protective close does not close"), suggestedAction: "TIGHTEN_STOP" };
   }
 
   // User active + mode CONFIRM_IF_ACTIVE → RECOMMEND, not auto.
