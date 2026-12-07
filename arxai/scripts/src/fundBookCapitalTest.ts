@@ -102,6 +102,7 @@ import {
   CapitalError,
   type Admin,
 } from "../../artifacts/api-server/src/lib/fundbook/capitalMovements.js";
+import { applyFreeze, liftFreeze } from "../../artifacts/api-server/src/lib/fundbook/fundControls.js";
 
 // June 19 2026: investor deposits are BALANCED-only. createDepositRequest
 // refuses any other target with DEPOSIT_TARGET_NOT_ELIGIBLE, and the omitted-
@@ -556,6 +557,18 @@ async function main(): Promise<void> {
 
     const dep2 = await createDepositRequest({ userId: investorA, grossAmount: 1000, speedTierKey: "FAST" });
     await approveRequest(admin, dep2.id, "qa approve deposit A2");
+    // A per-investor freeze applied AFTER approval must stop unit issuance.
+    {
+      const hold = await applyFreeze(admin, {
+        scope: "INVESTOR", scopeKey: String(investorA), reason: "QA: investor hold after approval", source: "MANUAL",
+      });
+      await expectThrow(
+        () => settleRequest(admin, dep2.id, "qa settle while investor frozen"),
+        "ACTION_FROZEN:INVESTOR",
+        "deposit settlement refuses while this investor is frozen",
+      );
+      await liftFreeze(admin, hold.id, "QA: lift investor hold");
+    }
     await settleRequest(admin, dep2.id, "qa settle deposit A2");
 
     const valBeforeWd = await getInvestorValuation(investorA);
@@ -567,6 +580,19 @@ async function main(): Promise<void> {
     assert(approx(wd.speedFeeAmount, 2.5), "PRIORITY tier speed fee = 0.5% of 500 = 2.5");
 
     await approveRequest(admin, wd.id, "qa approve withdrawal");
+    // Freezes applied AFTER approval must stop the payout: the investor's own
+    // hold, and a hold on the pool whose NAV the redemption would use.
+    for (const [scope, scopeKey] of [["INVESTOR", String(investorA)], ["POOL", POOL_KEY]] as const) {
+      const hold = await applyFreeze(admin, { scope, scopeKey, reason: `QA: ${scope} hold after approval`, source: "MANUAL" });
+      await expectThrow(
+        () => settleRequest(admin, wd.id, `qa settle while ${scope} frozen`),
+        `ACTION_FROZEN:${scope}`,
+        `withdrawal settlement refuses while ${scope} ${scopeKey} is frozen`,
+      );
+      await liftFreeze(admin, hold.id, `QA: lift ${scope} hold`);
+    }
+    const valWhileHeld = await getInvestorValuation(investorA);
+    assert(approx(valWhileHeld.totalValue, 1980), "refused settlements redeemed nothing (total still 1980)");
     const wdSettled = await settleRequest(admin, wd.id, "qa settle withdrawal");
     assert(wdSettled.status === "COMPLETED", "withdrawal settles to COMPLETED");
     assert(approx(wdSettled.grossAmount, 500) && (wdSettled.settledUnits ?? 0) > 0, "withdrawal redeemed 500 of gross value");

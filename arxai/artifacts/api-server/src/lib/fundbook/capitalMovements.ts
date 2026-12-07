@@ -1161,6 +1161,9 @@ export async function settleRequest(
       // ISSUANCE scope or the target pool is frozen for verification.
       await assertActionAllowed(["ISSUANCE"], { reader: tx });
       await assertActionAllowed(["POOL"], { scopeKey: poolKey, reader: tx });
+      // An investor frozen for verification AFTER the request was created must
+      // not be issued units: creation checked this, settlement must re-check.
+      await assertActionAllowed(["INVESTOR"], { scopeKey: String(reqRow.userId), reader: tx });
 
       // Issue units on the NET contribution only. The speed fee is recorded as
       // a transparent fund_book_fee_entries row below — it must NOT flow into
@@ -1314,11 +1317,18 @@ export async function settleRequest(
     // Fund-control freeze (Task #133): refuse withdrawal settlement while the
     // WITHDRAWALS scope is frozen for verification.
     await assertActionAllowed(["WITHDRAWALS"], { reader: tx });
+    // Re-check the per-investor freeze at payout: a freeze applied after the
+    // request was created (e.g. a discrepancy on this investor) must stop the
+    // money leaving, not only new requests.
+    await assertActionAllowed(["INVESTOR"], { scopeKey: String(reqRow.userId), reader: tx });
 
     const valuation = await loadValuation(tx, reqRow.userId, settledAt, {
       excludeRequestId: reqRow.id,
     });
     if (valuation.totalValue <= 0) throw new CapitalError("NO_HOLDINGS", 409);
+    // Never redeem at the NAV of a pool that is frozen for verification.
+    const assertPoolNotFrozen = (poolKey: string) =>
+      assertActionAllowed(["POOL"], { scopeKey: poolKey, reader: tx });
 
     const isFullExit = reqRow.isFullExit;
     let grossRedeemed = 0;
@@ -1332,6 +1342,7 @@ export async function settleRequest(
     if (isFullExit) {
       for (const pv of valuation.pools) {
         if (pv.unitsOwned <= 0) continue;
+        await assertPoolNotFrozen(pv.poolKey);
         const r = await redeemUnits(tx, {
           userId: reqRow.userId,
           poolId: pv.strategyPoolId,
@@ -1358,6 +1369,7 @@ export async function settleRequest(
       );
       if (!plan.fullyCovered) throw new CapitalError("WITHDRAWAL_EXCEEDS_AVAILABLE", 409);
       for (const leg of plan.legs) {
+        await assertPoolNotFrozen(leg.poolKey);
         const r = await redeemUnits(tx, {
           userId: reqRow.userId,
           poolId: leg.strategyPoolId,
