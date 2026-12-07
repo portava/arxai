@@ -7,8 +7,8 @@
 //   the underlying arx_live_commands + arx_live_positions truth.
 // - One open cycle per user — enforced by partial unique index on
 //   (user_id) where status is non-terminal.
-// - Auto-close: when the OPEN command fills, the cycle service queues a
-//   CLOSE command through the SAME createLiveOpsDraft → confirm →
+// - Auto-close: when the OPEN command fills (and its optional hold has
+//   elapsed), the cycle service queues a CLOSE command through the SAME createLiveOpsDraft → confirm →
 //   dispatch path. If the close dispatch is blocked, the cycle locks in
 //   CLOSE_FAILED_MANUAL_REQUIRED — no retries.
 
@@ -98,6 +98,14 @@ export const arxLiveTestCyclesTable = pgTable("arx_live_test_cycles", {
   manualResolvedAt: timestamp("manual_resolved_at", { withTimezone: true }),
 
   dispatchGateSnapshot: jsonb("dispatch_gate_snapshot").notNull().default({}),
+
+  // Forward-test hold. The auto-close is not queued until the open has been
+  // filled for this many seconds (0 = close as soon as the open fills, the
+  // original behaviour). The stop loss protects the position while it is held.
+  holdSeconds: integer("hold_seconds").notNull().default(0),
+  // Close claim. Set by one compare-and-set before the close is drafted, so a
+  // UI poll and the background worker can never both queue a close.
+  closeClaimedAt: timestamp("close_claimed_at", { withTimezone: true }),
 
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

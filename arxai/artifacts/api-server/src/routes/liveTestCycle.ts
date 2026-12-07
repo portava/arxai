@@ -18,6 +18,7 @@ import { Router, type Request } from "express";
 import { requireUser } from "../lib/auth/middleware.js";
 import {
   previewCycle, startCycle, getCurrentCycle, getCycleById, manualResolveCycle,
+  LIVE_TEST_CYCLE_MAX_HOLD_MINUTES,
 } from "../lib/live/liveTestCycle.js";
 
 const router = Router();
@@ -40,15 +41,20 @@ function parseInput(b: Record<string, unknown>) {
   const side: "BUY" | "SELL" = b.side === "SELL" ? "SELL" : "BUY";
   const stopLoss = Number(b.stopLoss);
   const takeProfit = b.takeProfit != null ? Number(b.takeProfit) : null;
-  return { side, stopLoss, takeProfit };
+  const holdMinutes = b.holdMinutes != null ? Number(b.holdMinutes) : 0;
+  return { side, stopLoss, takeProfit, holdMinutes };
 }
 
-function validInput(input: { side: "BUY" | "SELL"; stopLoss: number; takeProfit: number | null }) {
+export function validInput(input: { side: "BUY" | "SELL"; stopLoss: number; takeProfit: number | null; holdMinutes: number }) {
   if (!Number.isFinite(input.stopLoss) || input.stopLoss <= 0) {
     return { ok: false as const, error: "STOP_LOSS_REQUIRED", detail: "stopLoss must be a positive number" };
   }
   if (input.takeProfit != null && (!Number.isFinite(input.takeProfit) || input.takeProfit <= 0)) {
     return { ok: false as const, error: "TAKE_PROFIT_INVALID", detail: "takeProfit must be positive if provided" };
+  }
+  if (!Number.isInteger(input.holdMinutes) || input.holdMinutes < 0 || input.holdMinutes > LIVE_TEST_CYCLE_MAX_HOLD_MINUTES) {
+    return { ok: false as const, error: "HOLD_MINUTES_INVALID",
+      detail: `holdMinutes must be a whole number from 0 to ${LIVE_TEST_CYCLE_MAX_HOLD_MINUTES}` };
   }
   return { ok: true as const };
 }
@@ -75,7 +81,7 @@ router.post("/me/live/test-cycle/start", requireUser, async (req, res) => {
   const b = (req.body ?? {}) as Record<string, unknown>;
   if (b.acknowledged !== true) {
     res.status(400).json({ error: "ACKNOWLEDGEMENT_REQUIRED",
-      detail: "You must acknowledge that this places one real live order and auto-closes it." });
+      detail: "You must acknowledge that this places one real live order and auto-closes it (after the hold, if one is set)." });
     return;
   }
   const parsed = parseInput(b);
