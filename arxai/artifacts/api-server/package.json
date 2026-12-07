@@ -149,6 +149,7 @@
     "test:position-guardian-manage": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/positionGuardian/__qa__/manage.test.ts",
     "test:trade-engine-pipeline": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/tradeEngine/__qa__/pipeline.test.ts",
     "test:trade-engine-staged": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/tradeEngine/__qa__/stagedContract.test.ts",
+    "test:live-command-lifecycle": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --experimental-test-module-mocks --test --test-force-exit src/lib/live/__qa__/liveCommandLifecycle.test.ts",
     "test:paper-book": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/tradeEngine/__qa__/paperBook.test.ts src/lib/tradeEngine/__qa__/publicPaperBrackets.test.ts",
     "test:my-trades-demo-open": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --experimental-test-module-mocks --test --test-force-exit src/lib/tradeAction/__qa__/myTradesDemoOpen.test.ts",
     "test:simulated-open": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --experimental-test-module-mocks --test --test-force-exit src/lib/tradeEngine/__qa__/simulatedOpen.test.ts",
