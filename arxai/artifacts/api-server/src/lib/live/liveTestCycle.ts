@@ -12,7 +12,11 @@
 //   on (user_id) WHERE status is non-terminal. A second `start` for the
 //   same OWNER while a cycle is open returns LIVE_TEST_CYCLE_IN_PROGRESS.
 // - Auto-close fires exactly once when the OPEN command transitions to
-//   LIVE_FILLED. If the CLOSE dispatch is BLOCKED (or its command later
+//   LIVE_FILLED and the cycle's optional hold (holdSeconds, a forward-test
+//   window) has elapsed. One compare-and-set claim (closeClaimedAt) decides
+//   which caller queues it, so a UI poll and the background worker
+//   (liveTestCycleWorker) can never both send a close. A position that is
+//   already closed at the broker during the hold is never sent a close. If the CLOSE dispatch is BLOCKED (or its command later
 //   rejects), the cycle locks in CLOSE_FAILED_MANUAL_REQUIRED — we never
 //   retry. An operator must use /resolve to acknowledge.
 
@@ -22,7 +26,7 @@ import { livePositionLedger, livePositionColumns } from "../positions/ledger.js"
 import { selectLiveOpenPositions } from "../positions/openPositions.js";
 import { getUserActiveConnection } from "../brokerHub/connections.js";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import {
   db,
   arxLiveTestCyclesTable,
@@ -49,11 +53,27 @@ import { logger } from "../logger.js";
 const PINNED_SYMBOL = "EURUSD" as const;
 const PINNED_VOLUME = 0.01 as const;
 
+/** Longest forward-test hold the owner may ask for. */
+export const LIVE_TEST_CYCLE_MAX_HOLD_MINUTES = 60;
+/** A close claim with no close command after this long is treated as
+ *  abandoned (the claimant died mid-close): the cycle goes to manual review. */
+export const LIVE_TEST_CYCLE_CLOSE_CLAIM_STALE_MS = 2 * 60 * 1000;
+
+/** PURE — when the hold ends: the open fill time plus holdSeconds. Null until
+ *  the open has filled. */
+export function holdEndsAt(row: { brokerOpenAt: Date | null; holdSeconds: number | null }): Date | null {
+  if (!row.brokerOpenAt) return null;
+  return new Date(row.brokerOpenAt.getTime() + Math.max(0, row.holdSeconds ?? 0) * 1000);
+}
+
 export interface LiveTestCycleInput {
   userId: number;
   side: "BUY" | "SELL";
   stopLoss: number;
   takeProfit?: number | null;
+  /** Forward-test hold: minutes to keep the position open after the fill
+   *  before the auto-close is queued. 0 / absent = close on fill. */
+  holdMinutes?: number;
 }
 
 export interface PrecheckRow {
@@ -355,6 +375,7 @@ export async function startCycle(input: LiveTestCycleInput): Promise<{
       requestedVolume: PINNED_VOLUME,
       stopLoss: input.stopLoss,
       takeProfit: input.takeProfit ?? null,
+      holdSeconds: Math.round((input.holdMinutes ?? 0) * 60),
       preflightStartedAt,
     }).returning();
     row = inserted[0]!;
@@ -366,8 +387,8 @@ export async function startCycle(input: LiveTestCycleInput): Promise<{
   await audit({
     eventType: "LIVE_TEST_CYCLE_STARTED",
     userId: input.userId,
-    message: `Live test cycle ${cycleId} started: ${input.side} ${PINNED_SYMBOL} ${PINNED_VOLUME} SL=${input.stopLoss}`,
-    metadata: { cycleId, side: input.side, stopLoss: input.stopLoss, takeProfit: input.takeProfit ?? null },
+    message: `Live test cycle ${cycleId} started: ${input.side} ${PINNED_SYMBOL} ${PINNED_VOLUME} SL=${input.stopLoss} hold=${input.holdMinutes ?? 0}m`,
+    metadata: { cycleId, side: input.side, stopLoss: input.stopLoss, takeProfit: input.takeProfit ?? null, holdMinutes: input.holdMinutes ?? 0 },
   });
 
   // OPEN leg — standard pipeline (preflight + draft + confirm + dispatch).
@@ -381,7 +402,9 @@ export async function startCycle(input: LiveTestCycleInput): Promise<{
     stopLoss: input.stopLoss,
     takeProfit: input.takeProfit ?? null,
     sourcePage: "LIVE_TEST_CYCLE",
-    eleanorExplanationSummary: `Live Test Cycle ${cycleId} (auto-close after open fill)`,
+    eleanorExplanationSummary: (input.holdMinutes ?? 0) > 0
+      ? `Live Test Cycle ${cycleId} (auto-close ${input.holdMinutes} min after open fill)`
+      : `Live Test Cycle ${cycleId} (auto-close after open fill)`,
     payload: { liveTestCycleId: cycleId },
   });
   if (!draft.ok) {
@@ -488,9 +511,11 @@ export async function advanceCycle(args: { userId: number; cycleId: string }): P
     }
   }
 
-  // OPEN_FILLED → CLOSE_DISPATCHED (auto-close, one-shot)
-  if ((update.status ?? row.status) === "OPEN_FILLED" && !row.closeCommandId) {
-    const openTicket = update.openBrokerTicket ?? row.openBrokerTicket;
+  // OPEN_FILLED → CLOSE_DISPATCHED (auto-close, one-shot). Runs only from the
+  // PERSISTED OPEN_FILLED state: a pass that has just seen the fill writes it
+  // first and recurses, so the hold is measured from the stored fill time.
+  if (row.status === "OPEN_FILLED" && !row.closeCommandId) {
+    const openTicket = row.openBrokerTicket;
     if (openTicket) {
       // position detected?
       const found = await findLivePositionByTicket({ userId: args.userId, ticket: openTicket });
@@ -499,57 +524,107 @@ export async function advanceCycle(args: { userId: number; cycleId: string }): P
         update.positionDetectedAt = pos.lastSyncedAt ?? now;
         changed = true;
       }
-      // queue the close (only once)
-      const closeDraft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
-        userId: args.userId, commandType: "CLOSE_LIVE_POSITION",
-        brokerTicket: openTicket, symbol: row.symbol,
-        side: row.side as "BUY" | "SELL", volume: Number(row.requestedVolume),
-        sourcePage: "LIVE_TEST_CYCLE_AUTO_CLOSE",
-      });
-      if (!closeDraft.ok) {
+      const endsAt = holdEndsAt(row);
+      const held = (row.holdSeconds ?? 0) > 0;
+      if (held && pos?.closedAt) {
+        // Closed at the broker during the hold (stop loss, take profit or a
+        // manual close). Never send a close for a position that is gone: the
+        // cycle did not close it itself, so an operator reviews it.
         update.status = "CLOSE_FAILED_MANUAL_REQUIRED";
-        update.closeRejectionReason = `${closeDraft.reason}${(closeDraft as { detail?: string }).detail ? `: ${(closeDraft as { detail?: string }).detail}` : ""}`;
+        update.positionRemovedAt = pos.closedAt;
+        update.closeRejectionReason = "POSITION_CLOSED_AT_BROKER_DURING_HOLD";
         changed = true;
-      } else {
-        const closeCommandId = closeDraft.command.commandId;
-        const closeConf = await confirmTrade({ mode: "LIVE" }, { userId: args.userId, commandId: closeCommandId });
-        if (!closeConf.ok) {
+        await audit({
+          eventType: "LIVE_TEST_CYCLE_CLOSED_DURING_HOLD", severity: "WARNING",
+          userId: args.userId,
+          message: `Live test cycle ${row.cycleId} position ticket=${openTicket} closed at the broker before the ${Math.round((row.holdSeconds ?? 0) / 60)}-minute hold ended — no close sent; verify at the broker.`,
+          metadata: { cycleId: row.cycleId, brokerTicket: openTicket, positionClosedAt: pos.closedAt, holdEndsAt: endsAt },
+        });
+      } else if (endsAt && now.getTime() < endsAt.getTime()) {
+        // Still holding — the stop loss protects the position until the hold ends.
+      } else if (row.closeClaimedAt) {
+        // Another caller holds the claim. If it never recorded a close command,
+        // it died mid-close: a close may or may not be at the broker, so stop
+        // and hand it to an operator rather than send a second one.
+        if (now.getTime() - row.closeClaimedAt.getTime() > LIVE_TEST_CYCLE_CLOSE_CLAIM_STALE_MS) {
           update.status = "CLOSE_FAILED_MANUAL_REQUIRED";
-          update.closeCommandId = closeCommandId;
-          update.closeRejectionReason = `confirm_failed:${closeConf.reason}`;
+          update.closeRejectionReason = "CLOSE_CLAIM_ABANDONED";
+          changed = true;
+          await audit({
+            eventType: "LIVE_TEST_CYCLE_CLOSE_CLAIM_ABANDONED", severity: "CRITICAL",
+            userId: args.userId,
+            message: `Live test cycle ${row.cycleId} close was claimed at ${row.closeClaimedAt.toISOString()} but no close command was recorded — manual check required at broker. ticket=${openTicket}`,
+            metadata: { cycleId: row.cycleId, brokerTicket: openTicket, closeClaimedAt: row.closeClaimedAt },
+          });
+        }
+      } else {
+        // Claim the close: exactly one caller wins this compare-and-set.
+        const claimed = await db.update(arxLiveTestCyclesTable)
+          .set({ closeClaimedAt: now, updatedAt: now })
+          .where(and(
+            eq(arxLiveTestCyclesTable.cycleId, row.cycleId),
+            eq(arxLiveTestCyclesTable.status, "OPEN_FILLED"),
+            isNull(arxLiveTestCyclesTable.closeClaimedAt),
+            isNull(arxLiveTestCyclesTable.closeCommandId),
+          ))
+          .returning({ id: arxLiveTestCyclesTable.id });
+        if (claimed.length === 0) {
+          const [fresh] = await db.select().from(arxLiveTestCyclesTable)
+            .where(eq(arxLiveTestCyclesTable.cycleId, row.cycleId)).limit(1);
+          return fresh ?? row;
+        }
+        // queue the close (only once)
+        const closeDraft = await draftTrade({ mode: "LIVE", kind: "OPS" }, {
+          userId: args.userId, commandType: "CLOSE_LIVE_POSITION",
+          brokerTicket: openTicket, symbol: row.symbol,
+          side: row.side as "BUY" | "SELL", volume: Number(row.requestedVolume),
+          sourcePage: "LIVE_TEST_CYCLE_AUTO_CLOSE",
+        });
+        if (!closeDraft.ok) {
+          update.status = "CLOSE_FAILED_MANUAL_REQUIRED";
+          update.closeRejectionReason = `${closeDraft.reason}${(closeDraft as { detail?: string }).detail ? `: ${(closeDraft as { detail?: string }).detail}` : ""}`;
           changed = true;
         } else {
-          const closeDisp = await dispatchTrade({ mode: "LIVE" }, { userId: args.userId, commandId: closeCommandId });
-          const closeOk = (closeDisp as { ok?: boolean }).ok === true;
-          if (!closeOk) {
-            const primary = (closeDisp as { primaryReason?: string }).primaryReason ?? "CLOSE_DISPATCH_BLOCKED";
+          const closeCommandId = closeDraft.command.commandId;
+          const closeConf = await confirmTrade({ mode: "LIVE" }, { userId: args.userId, commandId: closeCommandId });
+          if (!closeConf.ok) {
             update.status = "CLOSE_FAILED_MANUAL_REQUIRED";
             update.closeCommandId = closeCommandId;
-            update.closeRejectionReason = primary;
+            update.closeRejectionReason = `confirm_failed:${closeConf.reason}`;
             changed = true;
-            await audit({
-              eventType: "LIVE_TEST_CYCLE_CLOSE_BLOCKED", severity: "CRITICAL",
-              userId: args.userId,
-              message: `Live test cycle ${row.cycleId} CLOSE dispatch BLOCKED — manual close required at broker. ticket=${openTicket}`,
-              metadata: { cycleId: row.cycleId, brokerTicket: openTicket, primaryReason: primary },
-            });
-            logger.warn({
-              event: "LIVE_TEST_CYCLE_CLOSE_BLOCKED",
-              cycleId: row.cycleId, userId: args.userId, ticket: openTicket, primaryReason: primary,
-            }, "Live test cycle close blocked — manual intervention required");
           } else {
-            const [closeCmd] = await db.select().from(arxLiveCommandsTable)
-              .where(eq(arxLiveCommandsTable.commandId, closeCommandId)).limit(1);
-            update.status = "CLOSE_DISPATCHED";
-            update.closeCommandId = closeCommandId;
-            update.closeQueuedAt = closeCmd?.sentToMt5At ?? now;
-            changed = true;
-            await audit({
-              eventType: "LIVE_TEST_CYCLE_CLOSE_DISPATCHED",
-              userId: args.userId,
-              message: `Live test cycle ${row.cycleId} CLOSE dispatched ticket=${openTicket} cmd=${closeCommandId}`,
-              metadata: { cycleId: row.cycleId, brokerTicket: openTicket, closeCommandId },
-            });
+            const closeDisp = await dispatchTrade({ mode: "LIVE" }, { userId: args.userId, commandId: closeCommandId });
+            const closeOk = (closeDisp as { ok?: boolean }).ok === true;
+            if (!closeOk) {
+              const primary = (closeDisp as { primaryReason?: string }).primaryReason ?? "CLOSE_DISPATCH_BLOCKED";
+              update.status = "CLOSE_FAILED_MANUAL_REQUIRED";
+              update.closeCommandId = closeCommandId;
+              update.closeRejectionReason = primary;
+              changed = true;
+              await audit({
+                eventType: "LIVE_TEST_CYCLE_CLOSE_BLOCKED", severity: "CRITICAL",
+                userId: args.userId,
+                message: `Live test cycle ${row.cycleId} CLOSE dispatch BLOCKED — manual close required at broker. ticket=${openTicket}`,
+                metadata: { cycleId: row.cycleId, brokerTicket: openTicket, primaryReason: primary },
+              });
+              logger.warn({
+                event: "LIVE_TEST_CYCLE_CLOSE_BLOCKED",
+                cycleId: row.cycleId, userId: args.userId, ticket: openTicket, primaryReason: primary,
+              }, "Live test cycle close blocked — manual intervention required");
+            } else {
+              const [closeCmd] = await db.select().from(arxLiveCommandsTable)
+                .where(eq(arxLiveCommandsTable.commandId, closeCommandId)).limit(1);
+              update.status = "CLOSE_DISPATCHED";
+              update.closeCommandId = closeCommandId;
+              update.closeQueuedAt = closeCmd?.sentToMt5At ?? now;
+              changed = true;
+              await audit({
+                eventType: "LIVE_TEST_CYCLE_CLOSE_DISPATCHED",
+                userId: args.userId,
+                message: `Live test cycle ${row.cycleId} CLOSE dispatched ticket=${openTicket} cmd=${closeCommandId}`,
+                metadata: { cycleId: row.cycleId, brokerTicket: openTicket, closeCommandId },
+              });
+            }
           }
         }
       }
@@ -722,8 +797,29 @@ export async function advanceCycle(args: { userId: number; cycleId: string }): P
   }
 
   if (!changed) return row;
+  // Compare-and-set on the status this pass read: a concurrent caller that
+  // already moved the cycle on is never rolled back by a stale write.
   const [next] = await db.update(arxLiveTestCyclesTable).set(update)
-    .where(eq(arxLiveTestCyclesTable.cycleId, args.cycleId)).returning();
+    .where(and(
+      eq(arxLiveTestCyclesTable.cycleId, args.cycleId),
+      eq(arxLiveTestCyclesTable.status, row.status),
+    )).returning();
+  if (!next) {
+    // Lost the race. A close this pass queued must still be recorded.
+    if (update.closeCommandId) {
+      await db.update(arxLiveTestCyclesTable).set({
+        closeCommandId: update.closeCommandId,
+        closeQueuedAt: update.closeQueuedAt ?? null,
+        updatedAt: now,
+      }).where(and(
+        eq(arxLiveTestCyclesTable.cycleId, args.cycleId),
+        isNull(arxLiveTestCyclesTable.closeCommandId),
+      ));
+    }
+    const [fresh] = await db.select().from(arxLiveTestCyclesTable)
+      .where(eq(arxLiveTestCyclesTable.cycleId, args.cycleId)).limit(1);
+    return fresh ?? null;
+  }
   // recurse once — if we just transitioned to OPEN_FILLED we want to
   // queue CLOSE in the same call.
   if (next && !ARX_LIVE_TEST_CYCLE_TERMINAL.includes(next.status as ArxLiveTestCycleStatus)

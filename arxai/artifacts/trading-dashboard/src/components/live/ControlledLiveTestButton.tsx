@@ -36,6 +36,16 @@ const TERMINAL: ReadonlyArray<CycleStatus> = [
   "DRY_RUN_BLOCKED", "OPEN_REJECTED", "CLOSE_FAILED_MANUAL_REQUIRED", "COMPLETED",
 ];
 
+/** Mirrors LIVE_TEST_CYCLE_MAX_HOLD_MINUTES on the server (the server enforces it). */
+const MAX_HOLD_MINUTES = 60;
+
+/** When a held cycle's auto-close is due: the open fill time plus the hold. */
+export function holdEndsAtIso(c: { brokerOpenAt: string | null; holdSeconds?: number | null }): string | null {
+  if (!c.brokerOpenAt || !(c.holdSeconds && c.holdSeconds > 0)) return null;
+  const t = Date.parse(c.brokerOpenAt);
+  return Number.isFinite(t) ? new Date(t + c.holdSeconds * 1000).toISOString() : null;
+}
+
 interface CycleRow {
   cycleId: string;
   status: CycleStatus;
@@ -44,6 +54,7 @@ interface CycleRow {
   requestedVolume: number;
   stopLoss: number;
   takeProfit: number | null;
+  holdSeconds?: number | null;
   openCommandId: string | null;
   openBrokerTicket: string | null;
   openFillPrice: number | null;
@@ -99,6 +110,7 @@ export function ControlledLiveTestButton() {
   const [side, setSide] = useState<"BUY" | "SELL">("BUY");
   const [stopLoss, setStopLoss] = useState("");
   const [takeProfit, setTakeProfit] = useState("");
+  const [holdMinutes, setHoldMinutes] = useState("0");
   const [busy, setBusy] = useState<"" | "preview" | "start" | "resolve">("");
   const [err, setErr] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewResp | null>(null);
@@ -110,7 +122,9 @@ export function ControlledLiveTestButton() {
   const tpNum = takeProfit ? Number(takeProfit) : null;
   const slOk = stopLoss.length > 0 && Number.isFinite(slNum) && slNum > 0;
   const tpOk = takeProfit.length === 0 || (Number.isFinite(tpNum!) && tpNum! > 0);
-  const inputsOk = slOk && tpOk;
+  const holdNum = holdMinutes.trim() === "" ? 0 : Number(holdMinutes);
+  const holdOk = Number.isInteger(holdNum) && holdNum >= 0 && holdNum <= MAX_HOLD_MINUTES;
+  const inputsOk = slOk && tpOk && holdOk;
   const canPreview = inputsOk && !busy && (!cycle || isTerminal);
   // Single Confirm — no Preview-first requirement, no modal, no ack. Every
   // safety check still runs server-side on /start. Confirm is enabled when
@@ -119,6 +133,7 @@ export function ControlledLiveTestButton() {
     if (cycle && !isTerminal) return "A live test cycle is already in progress.";
     if (!slOk) return "Enter a stop loss greater than 0 to confirm.";
     if (!tpOk) return "Take profit must be greater than 0 when set.";
+    if (!holdOk) return `Hold must be a whole number of minutes from 0 to ${MAX_HOLD_MINUTES}.`;
     return null;
   })();
   const canConfirm = confirmDisabledReason == null && !busy;
@@ -148,7 +163,7 @@ export function ControlledLiveTestButton() {
     try {
       const r = await fetch("/api/me/live/test-cycle/preview", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ side, stopLoss: slNum, takeProfit: tpNum }),
+        body: JSON.stringify({ side, stopLoss: slNum, takeProfit: tpNum, holdMinutes: holdNum }),
       });
       const j = await r.json() as PreviewResp;
       setPreview(j);
@@ -163,7 +178,7 @@ export function ControlledLiveTestButton() {
     try {
       const r = await fetch("/api/me/live/test-cycle/start", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ side, stopLoss: slNum, takeProfit: tpNum, acknowledged: true }),
+        body: JSON.stringify({ side, stopLoss: slNum, takeProfit: tpNum, holdMinutes: holdNum, acknowledged: true }),
       });
       const j = await r.json() as { ok: boolean; cycle?: CycleRow; reason?: string; detail?: string };
       if (j.cycle) setCycle(j.cycle);
@@ -256,6 +271,13 @@ export function ControlledLiveTestButton() {
                 onChange={(e) => setTakeProfit(e.target.value)}
                 className="mt-1 w-full rounded bg-zinc-900 border border-zinc-700 px-2 py-1 text-sm" />
             </label>
+            <label className="text-xs text-zinc-300 col-span-2">
+              Hold before auto-close (minutes, 0 = close on fill, max {MAX_HOLD_MINUTES})
+              <input type="number" step="1" min="0" max={MAX_HOLD_MINUTES} value={holdMinutes}
+                data-testid="ltc-hold-minutes"
+                onChange={(e) => setHoldMinutes(e.target.value)}
+                className="mt-1 w-full rounded bg-zinc-900 border border-zinc-700 px-2 py-1 text-sm" />
+            </label>
           </div>
 
           <div className="flex gap-2">
@@ -345,7 +367,16 @@ export function ControlledLiveTestButton() {
             </div>
             <div className="text-zinc-500">
               {cycle.side} {cycle.symbol} {cycle.requestedVolume} SL={cycle.stopLoss}{cycle.takeProfit != null ? ` TP=${cycle.takeProfit}` : ""}
+              {(cycle.holdSeconds ?? 0) > 0 ? ` · hold ${Math.round((cycle.holdSeconds ?? 0) / 60)} min` : ""}
             </div>
+            {cycle.status === "OPEN_FILLED" && !cycle.closeCommandId && (() => {
+              const ends = holdEndsAtIso(cycle);
+              return ends ? (
+                <div className="text-amber-300" data-testid="ltc-hold-until">
+                  Holding — auto-close is queued at {new Date(ends).toLocaleTimeString()} (the server closes it even if this page is closed).
+                </div>
+              ) : null;
+            })()}
           </div>
 
           <div className="grid grid-cols-2 gap-x-4 gap-y-1">

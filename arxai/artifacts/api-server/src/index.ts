@@ -10,6 +10,7 @@ import { bootstrapLegacyOwnerDowngrade } from "./lib/auth/legacyOwnerDowngrade";
 import { startStuckCommandWatchdog } from "./lib/mt5/stuckCommandWatchdog";
 import { installBrokerClockOffsetPersistence } from "./lib/brokerHub/brokerClockOffsetStore";
 import { startUnknownReconcilerWorker } from "./lib/live/unknownReconcilerWorker";
+import { startLiveTestCycleWorker } from "./lib/live/liveTestCycleWorker";
 import { startMt5FeedStalenessWatchdog } from "./lib/data/mt5FeedStalenessWatchdog";
 import { startPoolViewAnomalyDetector } from "./lib/audit/poolViewAnomalyDetector";
 import { startAgentEcosystemLifecycleRunner } from "./lib/agentEcosystem/lifecycleRunner";
@@ -164,6 +165,10 @@ ensureSafetyCoreInitialized()
       // dispatch freshness gate to be turned on at all (Ruling 10).
       // Opt-out via ARX_UNKNOWN_RECONCILER_ENABLED; disabling is logged loudly.
       startUnknownReconcilerWorker();
+      // Live Test Cycle advancer — queues a held cycle's auto-close when its
+      // hold ends even if the owner's page is closed. Originates nothing.
+      // Opt-out via ARX_LIVE_TEST_CYCLE_WORKER_ENABLED; disabling is logged.
+      startLiveTestCycleWorker();
       startScopedLearningRetryWorker();
       // Default OFF. Migration precedes release; this never sends broker work.
       void startResultSettlementWorker();
