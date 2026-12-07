@@ -280,6 +280,8 @@
     "test:security-services-db": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/security/__qa__/securityServicesDb.test.ts",
     "test:pool-view-anomaly": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/audit/__qa__/poolViewAnomalyDb.test.ts",
     "test:onboarding-state-db": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/lib/onboarding/__qa__/onboardingStateDb.test.ts",
+    "test:admin-routes-authz-batch1": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/adminRoutesAuthzBatch1.test.ts",
+    "test:risk-governor-scope": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test --test-force-exit src/routes/__qa__/riskGovernorScope.test.ts",
     "test:live-outcome-map": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test src/lib/live/__qa__/mapBridgedLiveOutcome.test.ts",
     "test:bridged-close-ticket": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test src/lib/live/__qa__/bridgedCloseTicket.test.ts",
     "test:position-freshness": "node ../../scripts/validation/run-named-tests.mjs node --import tsx --test src/lib/live/__qa__/positionFreshness.test.ts",

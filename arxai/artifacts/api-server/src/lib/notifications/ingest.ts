@@ -21,6 +21,7 @@ import { listOwnMistakes } from "../learning/scopedMemory.js";
 import { listOwnerReadOnlyLogs, listOwnerReadOnlySnapshots } from "../brokerHub/readOnlySnapshots.js";
 import { desc, eq } from "drizzle-orm";
 import { notify, type NotifyResult } from "./service.js";
+import { governorOwner } from "../readiness/governorScope.js";
 import {
   ruleGovernorEvaluation, rulePaperExecution, ruleAutopilot,
   ruleDebrief, ruleLearning, ruleImport, ruleBroker, ruleAADecision,
@@ -66,6 +67,11 @@ export async function ingest(opts: { limitPerSource?: number; userId: number }) 
     const s: IngestStats = { source: "HH:risk_governor_evaluations", scanned: 0, created: 0, updated: 0, skipped: 0 };
     const rows = await db.select().from(riskGovernorEvaluationsTable).orderBy(desc(riskGovernorEvaluationsTable.createdAt)).limit(lim);
     for (const r of rows) {
+      // A trader's evaluation is filed under that trader only; another
+      // trader's is skipped. Untagged (install-wide/legacy) rows stay
+      // system-wide.
+      const owner = governorOwner(r.governorId);
+      if (owner != null && owner !== uid) { s.scanned++; s.skipped++; continue; }
       const inp = ruleGovernorEvaluation({
         governorId: r.governorId,
         overallStatus: r.overallStatus,
@@ -73,8 +79,7 @@ export async function ingest(opts: { limitPerSource?: number; userId: number }) 
         hardBlocks: (r.hardBlocks as Array<{ code: string; severity: string; message: string }>) ?? [],
         metrics: (r.metrics as { dailyPnl?: number; dailyLossLimit?: number }) ?? {},
       });
-      // Governor evaluations are install-wide (no owner column) — system-wide.
-      await fire(s, inp, `HH:eval:${r.governorId}:${ts(r.createdAt)}`, null);
+      await fire(s, inp, `HH:eval:${r.governorId}:${ts(r.createdAt)}`, owner == null ? null : uid);
     }
     stats.push(s);
   }

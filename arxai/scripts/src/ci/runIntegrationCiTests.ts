@@ -344,6 +344,8 @@ export const INTEGRATION_LANE_TESTS: readonly IntegrationLaneTest[] = [
   { pkg: "@workspace/api-server", script: "test:security-services-db" },
   { pkg: "@workspace/api-server", script: "test:pool-view-anomaly" },
   { pkg: "@workspace/api-server", script: "test:onboarding-state-db" },
+  { pkg: "@workspace/api-server", script: "test:admin-routes-authz-batch1" },
+  { pkg: "@workspace/api-server", script: "test:risk-governor-scope" },
   { pkg: "@workspace/api-server", script: "test:trading-on-by-default" },
   { pkg: "@workspace/api-server", script: "test:platform-switches" },
   { pkg: "@workspace/api-server", script: "test:platform-stop-release" },
