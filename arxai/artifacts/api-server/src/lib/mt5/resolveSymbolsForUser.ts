@@ -137,8 +137,12 @@ export async function resolveSymbolsForUser(
     if (v.lastSeenAt && (!lastEnumeratedAt || v.lastSeenAt > lastEnumeratedAt)) {
       lastEnumeratedAt = v.lastSeenAt;
     }
+    // The broker string first, then the EA's own symbol key (a broker that
+    // suffixes its strings, e.g. key "EURUSD" / broker "EURUSD.s", is still
+    // that market), then the display name.
     const market =
       resolveArxMarket(v.brokerSymbol ?? v.symbol) ??
+      (v.brokerSymbol ? resolveArxMarket(v.symbol) : null) ??
       (v.displaySymbol ? resolveArxMarket(v.displaySymbol) : null);
     if (!market) continue;
     const key = market.canonicalSymbol;
