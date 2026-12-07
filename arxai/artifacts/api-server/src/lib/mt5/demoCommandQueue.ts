@@ -25,7 +25,7 @@
 
 import { connectionAccount, demoCommandAccount, sameBrokerAccountRef, type BrokerAccountRef } from "../positions/ticketAccount.js";
 import { getConnection, listUserConnections } from "../brokerHub/connections.js";
-import { and, asc, eq, isNull, lt } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, lt } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import {
   db,
@@ -827,13 +827,15 @@ export async function listUserCommands(args: {
   limit?: number;
 }): Promise<Mt5DemoCommand[]> {
   const limit = Math.min(Math.max(args.limit ?? 50, 1), 200);
-  const rows = await db
+  // Newest first, ordered IN the query: limiting an unordered scan and then
+  // sorting returned an arbitrary (in practice the oldest) page once a trader
+  // had more commands than the limit.
+  return db
     .select()
     .from(mt5DemoCommandsTable)
     .where(eq(mt5DemoCommandsTable.userId, args.userId))
+    .orderBy(desc(mt5DemoCommandsTable.id))
     .limit(limit);
-  // Newest first by id (createdAt covered by index).
-  return rows.sort((a, b) => b.id - a.id);
 }
 
 export async function getUserCommand(userId: number, commandId: string): Promise<Mt5DemoCommand | null> {
