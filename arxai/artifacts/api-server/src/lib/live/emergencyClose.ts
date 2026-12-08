@@ -160,7 +160,10 @@ async function closeOne(
 
     const dispatched = await dispatchTrade({ mode: "LIVE" }, { userId: pos.userId, commandId });
     if (!dispatched.ok) {
-      return { ...base, commandId, outcome: "BLOCKED", reason: dispatched.reason };
+      // A BLOCKED dispatch's `reason` is the generic "LIVE_BLOCKED"; the gate
+      // that blocked it is `primaryReason`. The operator must see the gate.
+      const blockedBy = (dispatched as { primaryReason?: string }).primaryReason;
+      return { ...base, commandId, outcome: "BLOCKED", reason: blockedBy ?? dispatched.reason };
     }
     return { ...base, commandId, outcome: "QUEUED" };
   } catch (err) {
