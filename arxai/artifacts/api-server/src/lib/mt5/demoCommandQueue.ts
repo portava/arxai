@@ -394,10 +394,11 @@ async function transitionTo(
   // (e.g. EA result reconciler racing the stale-expiry sweep) cause the
   // UPDATE to affect 0 rows and we throw RACE_LOST so the caller can
   // skip cleanly instead of overwriting a freshly-reconciled terminal.
-  const expectedStatus = options.expectedStatus ?? null;
-  const whereClause = expectedStatus
-    ? and(eq(mt5DemoCommandsTable.id, row.id), eq(mt5DemoCommandsTable.status, expectedStatus))
-    : eq(mt5DemoCommandsTable.id, row.id);
+  // Every transition is a compare-and-set: by default on the status this
+  // caller read. A confirm racing a cancel, or an orphan sweep racing an EA
+  // fill, must lose rather than overwrite the newer status.
+  const expectedStatus = options.expectedStatus ?? (row.status as DemoCommandStatus);
+  const whereClause = and(eq(mt5DemoCommandsTable.id, row.id), eq(mt5DemoCommandsTable.status, expectedStatus));
   const [updated] = await db
     .update(mt5DemoCommandsTable)
     .set({
@@ -407,11 +408,18 @@ async function transitionTo(
     })
     .where(whereClause)
     .returning();
-  if (!updated) {
-    if (expectedStatus) throw new Error(`RACE_LOST ${row.status} -> ${target}`);
-    throw new Error("update returned no row");
-  }
+  if (!updated) throw new Error(`RACE_LOST ${row.status} -> ${target}`);
   return updated;
+}
+
+function isRaceLost(err: unknown): boolean {
+  return err instanceof Error && err.message.startsWith("RACE_LOST ");
+}
+
+/** A transition that lost its compare-and-set: report the status that won. */
+async function raceLostResult(row: Mt5DemoCommand): Promise<QueueOpResult> {
+  const [fresh] = await db.select().from(mt5DemoCommandsTable).where(eq(mt5DemoCommandsTable.id, row.id)).limit(1);
+  return { ok: false, command: fresh, reason: `WRONG_STATE:${fresh?.status ?? row.status}` };
 }
 
 /** Confirm a USER_CONFIRMATION_REQUIRED command — re-runs the gate and
@@ -424,6 +432,20 @@ export async function confirmCommand(args: {
 }): Promise<QueueOpResult> {
   const row = await loadOwnedCommand(args.userId, args.commandId);
   if (!row) return { ok: false, reason: "COMMAND_NOT_FOUND" };
+  try {
+    return await confirmLoaded(args, row);
+  } catch (err) {
+    if (isRaceLost(err)) return raceLostResult(row);
+    throw err;
+  }
+}
+
+async function confirmLoaded(args: {
+  userId: number;
+  commandId: string;
+  actorIp?: string | null;
+  actorUserAgent?: string | null;
+}, row: Mt5DemoCommand): Promise<QueueOpResult> {
   if (row.status !== "USER_CONFIRMATION_REQUIRED") {
     return { ok: false, reason: `WRONG_STATE:${row.status}` };
   }
@@ -551,10 +573,16 @@ export async function cancelCommand(args: {
   if (row.status !== "DRAFT" && row.status !== "USER_CONFIRMATION_REQUIRED") {
     return { ok: false, reason: `WRONG_STATE:${row.status}` };
   }
-  const blocked = await transitionTo(row, "BLOCKED", {
-    reason: `USER_CANCELLED:${args.reason}`.slice(0, 500),
-    terminalAt: new Date(),
-  });
+  let blocked: Mt5DemoCommand;
+  try {
+    blocked = await transitionTo(row, "BLOCKED", {
+      reason: `USER_CANCELLED:${args.reason}`.slice(0, 500),
+      terminalAt: new Date(),
+    });
+  } catch (err) {
+    if (isRaceLost(err)) return raceLostResult(row);
+    throw err;
+  }
   try {
     await recordSecurityEvent({
       eventType: "DEMO_COMMAND_CANCELLED",

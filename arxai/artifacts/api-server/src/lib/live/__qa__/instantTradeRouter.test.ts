@@ -472,3 +472,13 @@ test("validate: a passing preview audits PASS and never drafts", async () => {
   assert.equal((await lastAudit()).meta?.decision, "PASS");
   assert.deepEqual(steps(), []);
 });
+
+test("validate applies Eleanor's count caps like execute: no PASS for an open execute would refuse", async () => {
+  await settings(U, { eleanorExecutionAuthority: "AI_ASSISTED", allowEleanorOpenCommands: true, maxEleanorOpenPositions: 1 });
+  S.positions = [{ id: 40, userId: U, brokerTicket: "9040", symbol: "EURUSD", side: "BUY", volume: 0.01, stopLoss: null, takeProfit: null }];
+  const v = await I.validateInstant({ userId: U, intent: live({ source: "eleanor_text" }) });
+  assert.equal(!v.ok && v.error, "ELEANOR_MAX_OPEN_POSITIONS_REACHED");
+  const e = await I.executeInstant({ userId: U, intent: live({ source: "eleanor_text" }) });
+  assert.equal(!e.ok && e.error, "ELEANOR_MAX_OPEN_POSITIONS_REACHED");
+  assert.equal((await lastAudit()).action, "INSTANT_EXECUTE_REJECTED");
+});

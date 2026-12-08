@@ -21,6 +21,8 @@ import type { ActionType } from "../tradeAction/types.js";
 const STUCK_TIMEOUT_MS = 5 * 60 * 1000;           // 5 minutes
 const SWEEP_INTERVAL_MS = 30 * 1000;              // every 30s
 const NON_TERMINAL_STATUSES = ["PENDING", "DELIVERED", "claimed", "sent"] as const;
+/** trade_action_requests statuses the watchdog may still fail. */
+const MID_FLIGHT_ACTION_STATUSES = ["confirmed", "guard_checking", "queued", "sent_to_mt5"];
 
 /**
  * PURE — is this mt5_commands row the transport mirror of a Phase B live
@@ -78,7 +80,7 @@ export async function sweepStuckCommands(now: Date = new Date()): Promise<Watchd
       // no action-request cascade, no user notification. The authoritative
       // arx_live_commands row raises LIVE_UNKNOWN with its own audit trail.
       if (isLiveBridgeMirrorPayload(command.payload)) {
-        await db.update(mt5CommandsTable).set({
+        const mirrored = await db.update(mt5CommandsTable).set({
           status: LIVE_MIRROR_UNKNOWN_STATUS,
           staleAt: now,
           errorMessage: command.errorMessage ?? "watchdog_no_broker_callback_outcome_unverified",
@@ -88,7 +90,8 @@ export async function sweepStuckCommands(now: Date = new Date()): Promise<Watchd
           eq(mt5CommandsTable.id, command.id),
           // CAS: a racing EA result write wins — never downgrade it.
           inArray(mt5CommandsTable.status, NON_TERMINAL_STATUSES as unknown as string[]),
-        ));
+        )).returning({ id: mt5CommandsTable.id });
+        if (mirrored.length === 0) continue; // an EA result landed first
         logger.warn({
           commandId: command.id,
           liveCommandId: (command.payload as Record<string, unknown>)["liveCommandId"],
@@ -98,7 +101,9 @@ export async function sweepStuckCommands(now: Date = new Date()): Promise<Watchd
       }
 
       // Mark the command as failed + stamp staleAt so it's skipped next sweep.
-      await db.update(mt5CommandsTable).set({
+      // Compare-and-set: an EA result that lands between the scan and this
+      // write wins; the command and its action are then left as reported.
+      const failed = await db.update(mt5CommandsTable).set({
         status: "failed",
         staleAt: now,
         failedAt: now,
@@ -106,27 +111,35 @@ export async function sweepStuckCommands(now: Date = new Date()): Promise<Watchd
         brokerMessage: command.brokerMessage ?? "No execution result received within timeout.",
         errorCode: command.errorCode ?? "WATCHDOG_STALE",
         updatedAt: now,
-      }).where(eq(mt5CommandsTable.id, command.id));
+      }).where(and(
+        eq(mt5CommandsTable.id, command.id),
+        inArray(mt5CommandsTable.status, NON_TERMINAL_STATUSES as unknown as string[]),
+      )).returning({ id: mt5CommandsTable.id });
+      if (failed.length === 0) continue;
 
       // Cascade to any linked trade_action_request that's still mid-flight.
       const [linkedAction] = await db.select().from(tradeActionRequestsTable)
         .where(and(
           eq(tradeActionRequestsTable.tradeCommandId, command.id),
-          inArray(tradeActionRequestsTable.status, [
-            "confirmed", "guard_checking", "queued", "sent_to_mt5",
-          ]),
+          inArray(tradeActionRequestsTable.status, MID_FLIGHT_ACTION_STATUSES),
         )).limit(1);
 
-      if (linkedAction) {
-        await db.update(tradeActionRequestsTable).set({
+      // Compare-and-set again on the action: a result that finished it in the
+      // meantime stands, and then no timeline row or notification is written.
+      const actionFailed = linkedAction
+        ? await db.update(tradeActionRequestsTable).set({
           status: "failed",
           staleAt: now,
           rejectionReason: "Command became stale — no broker callback within timeout.",
           brokerMessage: "Stuck command marked stale by watchdog.",
           errorCode: "WATCHDOG_STALE",
           updatedAt: now,
-        }).where(eq(tradeActionRequestsTable.id, linkedAction.id));
-
+        }).where(and(
+          eq(tradeActionRequestsTable.id, linkedAction.id),
+          inArray(tradeActionRequestsTable.status, MID_FLIGHT_ACTION_STATUSES),
+        )).returning({ id: tradeActionRequestsTable.id })
+        : [];
+      if (linkedAction && actionFailed.length > 0) {
         await writeActionTimeline({
           userId: linkedAction.userId,
           tradeKey: linkedAction.tradeKey,

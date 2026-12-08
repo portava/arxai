@@ -91,6 +91,7 @@ const {
 const { ARX_FOCUS_MARKETS } = await import("@workspace/domain/market");
 const { ARX_LIVE_DEFAULT_ALLOWED_SYMBOLS } = await import("../liveArming.js");
 const P = await import("../liveCommandPipeline.js");
+const { withCompetingWrite } = await import("./competingWrite.js");
 type DraftInput = Parameters<typeof P.createLiveDraft>[0];
 
 const TAG = `qa-live-lifecycle-${process.pid}-${Date.now()}`;
@@ -471,4 +472,20 @@ test("dispatch walk: with reference equity, the pre-trade risk governor refuses 
   } finally {
     await db.delete(userSlotAllocationTable).where(eq(userSlotAllocationTable.userId, U));
   }
+});
+
+test("cancel loses to a dispatch that sent the command first: it stays SENT, nothing is released", async () => {
+  const id = `${TAG}-cancel-race`;
+  await db.insert(arxLiveCommandsTable).values({
+    commandId: id, userId: U, commandType: "PLACE_LIVE_MARKET_ORDER", status: "LIVE_APPROVED",
+    symbol: "EURUSD", side: "BUY", orderType: "MARKET_BUY", requestedVolume: 0.01,
+  });
+  const r = await withCompetingWrite(
+    "update arx_live_commands set status = 'SENT_TO_MT5_LIVE' where command_id = $1", [id],
+    () => P.cancelLiveCommand({ userId: U, commandId: id, reason: "qa race" }),
+  );
+  assert.deepEqual(r, { ok: false, reason: "BAD_STATE", currentStatus: "SENT_TO_MT5_LIVE" });
+  const [row] = await db.select().from(arxLiveCommandsTable).where(eq(arxLiveCommandsTable.commandId, id));
+  assert.deepEqual([row!.status, row!.rejectionReason], ["SENT_TO_MT5_LIVE", null], "the command at the broker is never marked cancelled");
+  await db.delete(arxLiveCommandsTable).where(eq(arxLiveCommandsTable.commandId, id));
 });

@@ -120,7 +120,7 @@ router.post("/me/live/test-cycle/:cycleId/resolve", requireUser, async (req, res
   const result = await manualResolveCycle({
     userId, cycleId: String(req.params.cycleId ?? ""), note,
   });
-  res.status(result.ok ? 200 : 404).json(result);
+  res.status(result.ok ? 200 : result.reason === "CYCLE_CHANGING" ? 409 : 404).json(result);
 });
 
 export default router;

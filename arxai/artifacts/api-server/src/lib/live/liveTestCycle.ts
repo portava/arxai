@@ -514,6 +514,30 @@ export async function advanceCycle(args: { userId: number; cycleId: string }): P
   // OPEN_FILLED → CLOSE_DISPATCHED (auto-close, one-shot). Runs only from the
   // PERSISTED OPEN_FILLED state: a pass that has just seen the fill writes it
   // first and recurses, so the hold is measured from the stored fill time.
+  if (row.status === "OPEN_FILLED" && !row.closeCommandId && !row.openBrokerTicket) {
+    // The open filled but no broker ticket was recorded, so the cycle cannot
+    // find the position or send its close. Take a ticket the open command has
+    // gained since; otherwise stop and hand it to an operator (CRITICAL) —
+    // never sit in OPEN_FILLED holding the single-flight slot with no close.
+    const [open] = row.openCommandId
+      ? await db.select().from(arxLiveCommandsTable).where(eq(arxLiveCommandsTable.commandId, row.openCommandId)).limit(1)
+      : [];
+    if (open?.brokerTicket) {
+      update.openBrokerTicket = open.brokerTicket;
+      changed = true;
+    } else {
+      update.status = "CLOSE_FAILED_MANUAL_REQUIRED";
+      update.closeRejectionReason = "OPEN_FILLED_WITHOUT_BROKER_TICKET";
+      changed = true;
+      await audit({
+        eventType: "LIVE_TEST_CYCLE_OPEN_TICKET_MISSING", severity: "CRITICAL",
+        userId: args.userId,
+        message: `Live test cycle ${row.cycleId} open filled but no broker ticket was reported — no auto-close can be sent. A position may be open at the broker: close it manually.`,
+        metadata: { cycleId: row.cycleId, openCommandId: row.openCommandId },
+      });
+    }
+  }
+
   if (row.status === "OPEN_FILLED" && !row.closeCommandId) {
     const openTicket = row.openBrokerTicket;
     if (openTicket) {
@@ -823,7 +847,7 @@ export async function advanceCycle(args: { userId: number; cycleId: string }): P
   // recurse once — if we just transitioned to OPEN_FILLED we want to
   // queue CLOSE in the same call.
   if (next && !ARX_LIVE_TEST_CYCLE_TERMINAL.includes(next.status as ArxLiveTestCycleStatus)
-      && next.status !== row.status) {
+      && (next.status !== row.status || (!row.openBrokerTicket && !!next.openBrokerTicket))) {
     return advanceCycle(args);
   }
   return next ?? null;
@@ -857,18 +881,36 @@ export async function manualResolveCycle(args: { userId: number; cycleId: string
     eq(arxLiveTestCyclesTable.userId, args.userId),
   )).limit(1);
   if (!row) return { ok: false as const, reason: "CYCLE_NOT_FOUND" };
-  const isTerminal = ARX_LIVE_TEST_CYCLE_TERMINAL.includes(row.status as ArxLiveTestCycleStatus);
-  const [updated] = await db.update(arxLiveTestCyclesTable).set({
-    status: isTerminal ? row.status : "CLOSE_FAILED_MANUAL_REQUIRED",
-    manualResolveNote: args.note,
-    manualResolvedAt: new Date(),
-    updatedAt: new Date(),
-  }).where(eq(arxLiveTestCyclesTable.cycleId, args.cycleId)).returning();
-  await audit({
-    eventType: "LIVE_TEST_CYCLE_MANUAL_RESOLVE", severity: "WARNING",
-    userId: args.userId,
-    message: `Live test cycle ${args.cycleId} manually resolved: ${args.note}`,
-    metadata: { cycleId: args.cycleId, previousStatus: row.status, note: args.note },
-  });
-  return { ok: true as const, cycle: updated! };
+  // Compare-and-set on the status read: if the cycle moved on in between
+  // (e.g. it COMPLETED), re-read and decide again, so a resolve never turns a
+  // completed cycle back into CLOSE_FAILED_MANUAL_REQUIRED.
+  let current = row;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const isTerminal = ARX_LIVE_TEST_CYCLE_TERMINAL.includes(current.status as ArxLiveTestCycleStatus);
+    const [updated] = await db.update(arxLiveTestCyclesTable).set({
+      status: isTerminal ? current.status : "CLOSE_FAILED_MANUAL_REQUIRED",
+      manualResolveNote: args.note,
+      manualResolvedAt: new Date(),
+      updatedAt: new Date(),
+    }).where(and(
+      eq(arxLiveTestCyclesTable.cycleId, args.cycleId),
+      eq(arxLiveTestCyclesTable.status, current.status),
+    )).returning();
+    if (updated) {
+      await audit({
+        eventType: "LIVE_TEST_CYCLE_MANUAL_RESOLVE", severity: "WARNING",
+        userId: args.userId,
+        message: `Live test cycle ${args.cycleId} manually resolved: ${args.note}`,
+        metadata: { cycleId: args.cycleId, previousStatus: current.status, note: args.note },
+      });
+      return { ok: true as const, cycle: updated };
+    }
+    const [fresh] = await db.select().from(arxLiveTestCyclesTable).where(and(
+      eq(arxLiveTestCyclesTable.cycleId, args.cycleId),
+      eq(arxLiveTestCyclesTable.userId, args.userId),
+    )).limit(1);
+    if (!fresh) return { ok: false as const, reason: "CYCLE_NOT_FOUND" };
+    current = fresh;
+  }
+  return { ok: false as const, reason: "CYCLE_CHANGING" };
 }

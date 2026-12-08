@@ -10,14 +10,17 @@ process.env.SESSION_SECRET ??= "qa-only-disposable-session-secret-for-command-in
 import { test, mock, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 
-const S = { armed: true, verified: true, blockers: [] as string[] };
+const S = { armed: true, verified: true, blockers: [] as string[], duringGate: null as null | (() => Promise<void>) };
 const realArm = await import("../demoArmingService.js");
 mock.module("../demoArmingService.js", { namedExports: { ...realArm, isArmedForDemo: async () => S.armed } });
 const realVerify = await import("../demoVerificationGate.js");
 mock.module("../demoVerificationGate.js", {
   namedExports: {
     ...realVerify,
-    runDemoVerificationGate: async () => ({ status: S.verified ? "VERIFIED_DEMO" : "NOT_VERIFIED", blockers: S.blockers, safetyGateSnapshot: { qa: true } }),
+    runDemoVerificationGate: async () => {
+      if (S.duringGate) await S.duringGate();
+      return { status: S.verified ? "VERIFIED_DEMO" : "NOT_VERIFIED", blockers: S.blockers, safetyGateSnapshot: { qa: true } };
+    },
   },
 });
 mock.module("../../../routes/mt5.js", { namedExports: { getDuplicateEaProbe: () => ({ suspected: false, reason: null }) } });
@@ -25,6 +28,7 @@ mock.module("../../../routes/mt5.js", { namedExports: { getDuplicateEaProbe: () 
 const { db, usersTable, mt5DemoCommandsTable, mt5ConnectionTable, securityEventsTable } = await import("@workspace/db");
 const { eq, inArray } = await import("drizzle-orm");
 const Q = await import("../demoCommandQueue.js");
+const { withCompetingWrite } = await import("../../live/__qa__/competingWrite.js");
 
 const TAG = `qa-dcq-${process.pid}-${Date.now()}`;
 const EMAILS = [`${TAG}-a@example.test`, `${TAG}-b@example.test`];
@@ -45,7 +49,7 @@ const [U, OTHER] = (await db.insert(usersTable)
   .values(EMAILS.map((email) => ({ email, name: email, role: "USER", isSystemUser: true })))
   .returning({ id: usersTable.id })).map((r) => r.id) as [number, number];
 after(cleanup);
-beforeEach(() => { S.armed = true; S.verified = true; S.blockers = []; });
+beforeEach(() => { S.armed = true; S.verified = true; S.blockers = []; S.duringGate = null; });
 
 async function cmd(o: Partial<typeof mt5DemoCommandsTable.$inferInsert> = {}) {
   const [r] = await db.insert(mt5DemoCommandsTable).values({
@@ -188,4 +192,37 @@ test("dispatchApprovedCommand goes through the single consumer", async () => {
   const r = await Q.dispatchApprovedCommand({ userId: U, commandId: c.commandId });
   assert.deepEqual([r.ok, r.reason], [false, "WRONG_STATE:USER_CONFIRMATION_REQUIRED"]);
   assert.equal((await row(c.commandId)).status, "USER_CONFIRMATION_REQUIRED");
+});
+
+test("confirm loses to a cancel that lands while the gate runs: the command stays cancelled", async () => {
+  const c = await cmd();
+  S.duringGate = async () => { await Q.cancelCommand({ userId: U, commandId: c.commandId, reason: "changed mind" }); };
+  const r = await Q.confirmCommand({ userId: U, commandId: c.commandId });
+  assert.deepEqual([r.ok, r.reason], [false, "WRONG_STATE:BLOCKED"]);
+  const f = await row(c.commandId);
+  assert.deepEqual([f.status, f.reason], ["BLOCKED", "USER_CANCELLED:changed mind"], "never revived to DEMO_APPROVED");
+  assert.equal(f.approvedAt, null);
+});
+
+test("cancel loses to a confirm that lands first: the approved command stands", async () => {
+  const c = await cmd();
+  const r = await withCompetingWrite(
+    "update mt5_demo_commands set status = 'DEMO_APPROVED' where command_id = $1", [c.commandId],
+    () => Q.cancelCommand({ userId: U, commandId: c.commandId, reason: "late" }),
+  );
+  assert.deepEqual([r.ok, r.reason], [false, "WRONG_STATE:DEMO_APPROVED"]);
+  assert.equal((await row(c.commandId)).status, "DEMO_APPROVED");
+});
+
+test("orphan cleanup loses to an EA fill that lands first: the fill stands", async () => {
+  const [old] = await db.insert(mt5ConnectionTable).values({ userId: U, status: "connected", lastHeartbeat: new Date(Date.now() - 7200_000) } as typeof mt5ConnectionTable.$inferInsert).returning();
+  await db.insert(mt5ConnectionTable).values({ userId: U, status: "connected", lastHeartbeat: new Date(Date.now() + 60_000) } as typeof mt5ConnectionTable.$inferInsert);
+  const sent = await cmd({ status: "SENT_TO_MT5_DEMO", bridgeConnectionId: old!.id });
+  const r = await withCompetingWrite(
+    "update mt5_demo_commands set status = 'FILLED_DEMO' where command_id = $1", [sent.commandId],
+    () => Q.cancelOrphanedSentCommands({ userId: U }),
+  );
+  assert.ok(!r.cancelledCommandIds.includes(sent.commandId));
+  const f = await row(sent.commandId);
+  assert.deepEqual([f.status, f.reason], ["FILLED_DEMO", null], "a just-filled command is never failed as orphaned");
 });
