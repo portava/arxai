@@ -816,6 +816,13 @@ export async function validateInstant(args: {
     await audit("BLOCKED", eleanor.reason);
     return { ok: false, httpStatus: 403, error: eleanor.reason };
   }
+  // Mirror executeInstant(): the per-Eleanor count caps, so a preview never
+  // says PASS for an open the execute would refuse.
+  const eleanorCaps = await eleanorCapsCheck(userId, intent, settings);
+  if (!eleanorCaps.ok) {
+    await audit("BLOCKED", eleanorCaps.reason);
+    return { ok: false, httpStatus: 403, error: eleanorCaps.reason };
+  }
   const access = await loadAndEvaluateUserMasterLiveAccessGate(userId);
   if (access.decision === "BLOCKED") {
     await audit("BLOCKED", "MASTER_LIVE_USER_ACCESS_BLOCKED");

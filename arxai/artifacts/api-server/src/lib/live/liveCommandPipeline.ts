@@ -6010,11 +6010,22 @@ export async function cancelLiveCommand(args: { userId: number; commandId: strin
   if (!ALLOWED_TRANSITIONS[row.status as ArxLiveCommandStatus].includes("LIVE_CANCELLED")) {
     return { ok: false as const, reason: "BAD_STATE" as const, currentStatus: row.status };
   }
+  // Compare-and-set on the status read above: a dispatch that moved the
+  // command to SENT_TO_MT5_LIVE (or an EA result) in between wins. Without it
+  // a cancel could overwrite a command already at the broker and release its
+  // exposure reservation while the order may still fill.
   const [updated] = await db.update(arxLiveCommandsTable).set({
     status: "LIVE_CANCELLED",
     rejectionReason: args.reason,
     rejectedAt: new Date(),
-  }).where(eq(arxLiveCommandsTable.commandId, args.commandId)).returning();
+  }).where(and(
+    eq(arxLiveCommandsTable.commandId, args.commandId),
+    eq(arxLiveCommandsTable.status, row.status),
+  )).returning();
+  if (!updated) {
+    const now = await loadOwned(args.userId, args.commandId);
+    return { ok: false as const, reason: "BAD_STATE" as const, currentStatus: now?.status ?? row.status };
+  }
   // Release any reservation tied to this command (no-op if absent).
   try {
     const { releaseReservationByCommandId } =

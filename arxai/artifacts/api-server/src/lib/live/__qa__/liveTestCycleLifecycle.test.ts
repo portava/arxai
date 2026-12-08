@@ -98,6 +98,7 @@ const {
 } = await import("@workspace/db");
 const { eq, inArray, sql, like } = await import("drizzle-orm");
 const C = await import("../liveTestCycle.js");
+const { withCompetingWrite } = await import("./competingWrite.js");
 
 const EMAIL = `qa-ltc-lifecycle-${process.pid}@arx.invalid`;
 let U = 0; // real user (master-live access row has an FK)
@@ -480,4 +481,40 @@ test("resolve: an open cycle is locked for manual review; a terminal one keeps i
 
   assert.deepEqual(await C.manualResolveCycle({ userId: OTHER, cycleId: done.cycleId, note: "x" }), { ok: false, reason: "CYCLE_NOT_FOUND" });
   assert.equal((await audits("LIVE_TEST_CYCLE_MANUAL_RESOLVE")).length, 2);
+});
+
+test("an open fill with no broker ticket is handed to an operator, never left holding the cycle", async () => {
+  const c = await cycle({ status: "OPEN_DISPATCHED", openBrokerTicket: null, openFillPrice: null, brokerOpenAt: null });
+  await command(c.openCommandId!, { status: "LIVE_FILLED", brokerTicket: null, fillPrice: 1.1, filledAt: new Date(), mt5Retcode: 10009 });
+  const r = await C.advanceCycle({ userId: U, cycleId: c.cycleId });
+  assert.equal(r?.status, "CLOSE_FAILED_MANUAL_REQUIRED");
+  assert.equal(r?.closeRejectionReason, "OPEN_FILLED_WITHOUT_BROKER_TICKET");
+  assert.deepEqual(S.calls, [], "no close is drafted without a ticket");
+  const [a] = await audits("LIVE_TEST_CYCLE_OPEN_TICKET_MISSING");
+  assert.equal(a?.severity, "CRITICAL");
+  // the single-flight slot is free again
+  assert.equal((await C.runPrecheck(U)).cycleInProgress, null);
+});
+
+test("a filled cycle with no ticket takes one the open command gained since, and queues its close", async () => {
+  const c = await cycle({ status: "OPEN_FILLED", openBrokerTicket: null });
+  await command(c.openCommandId!, { status: "LIVE_FILLED", brokerTicket: "777001", fillPrice: 1.1, filledAt: new Date() });
+  const r = await C.advanceCycle({ userId: U, cycleId: c.cycleId });
+  assert.equal(r?.openBrokerTicket, "777001");
+  assert.equal(r?.status, "CLOSE_DISPATCHED");
+  assert.equal(S.calls.filter((x) => x.startsWith("draft:OPS")).length, 1);
+});
+
+test("an operator resolve racing a completion never turns the completed cycle back into a failure", async () => {
+  const c = await cycle({ status: "CLOSE_DISPATCHED" });
+  const r = await withCompetingWrite(
+    "update arx_live_test_cycles set status = 'COMPLETED' where cycle_id = $1", [c.cycleId],
+    () => C.manualResolveCycle({ userId: U, cycleId: c.cycleId, note: "checked at broker" }),
+  );
+  assert.equal(r.ok, true);
+  const f = await reload(c.cycleId);
+  assert.equal(f.status, "COMPLETED");
+  assert.equal(f.manualResolveNote, "checked at broker");
+  const [a] = await audits("LIVE_TEST_CYCLE_MANUAL_RESOLVE");
+  assert.equal((a?.metadata as Record<string, unknown>).previousStatus, "COMPLETED");
 });

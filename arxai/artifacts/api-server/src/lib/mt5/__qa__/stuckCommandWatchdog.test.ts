@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
 import { db, usersTable, mt5CommandsTable, tradeActionRequestsTable, notificationsTable, tradeDecisionTimelineTable } from "@workspace/db";
 import { sweepStuckCommands, isLiveBridgeMirrorPayload, LIVE_MIRROR_UNKNOWN_STATUS } from "../stuckCommandWatchdog.js";
+import { withCompetingWrite } from "../../live/__qa__/competingWrite.js";
 
 const EMAIL = `qa-wd-${process.pid}-${Date.now()}@example.test`;
 let U = 0; let seq = 0;
@@ -105,3 +106,17 @@ test("one sweep: stale legacy commands fail and cascade; live mirrors go 'unknow
   void again;
 });
 
+test("an EA result that lands mid-sweep wins: the command and its action are left as reported", async () => {
+  const c = await command({ createdAt: minsAgo(30) });
+  const a = await action(c.id, "sent_to_mt5");
+  const r = await withCompetingWrite(
+    "update mt5_commands set status = 'executed' where id = $1", [c.id],
+    () => sweepStuckCommands(new Date()),
+  );
+  assert.equal((await cmdRow(c.id)).status, "executed", "never overwritten to failed");
+  assert.equal((await cmdRow(c.id)).failedAt, null);
+  assert.equal((await actRow(a.id)).status, "sent_to_mt5", "no failed cascade to the action");
+  const notes = await db.select().from(notificationsTable).where(eq(notificationsTable.dedupeKey, `tac_stale:${U}:${c.id}`));
+  assert.equal(notes.length, 0, "no timeout notification");
+  assert.ok(r.scanned >= 1);
+});
