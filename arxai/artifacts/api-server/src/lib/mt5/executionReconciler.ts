@@ -25,7 +25,7 @@ import {
   mt5DemoCommandsTable,
   positionEventsTable,
 } from "@workspace/db/schema";
-import { and, desc, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { demoCommandAccount, sameBrokerAccountRef, type BrokerAccountRef } from "../positions/ticketAccount.js";
 import { unroundedVolume } from "../positions/reportedVolume.js";
 import { writeActionTimeline } from "../tradeAction/timeline.js";
@@ -293,7 +293,12 @@ export async function reconcileExecutionResult(input: {
     });
   }
 
-  // ── 3. trade_command_audit_log — update the matching audit row (best-effort).
+  // ── 3. trade_command_audit_log — update the audit row tied to THIS command
+  //      (best-effort). The link is the placement's commandId recorded in the
+  //      row's guardSnapshot. Matching on trader + symbol alone rewrote every
+  //      earlier row of that symbol — a guard-REJECTED order read EXECUTED once
+  //      a later order filled — so a row with no link to this command is never
+  //      touched.
   try {
     if (command.userId != null) {
       await db.update(tradeCommandAuditLogTable).set({
@@ -304,6 +309,7 @@ export async function reconcileExecutionResult(input: {
       }).where(and(
         eq(tradeCommandAuditLogTable.userId, command.userId),
         eq(tradeCommandAuditLogTable.symbol, command.symbol ?? ""),
+        sql`${tradeCommandAuditLogTable.guardSnapshot} -> 'placement' ->> 'commandId' = ${String(command.id)}`,
       ));
     }
   } catch (e) {
